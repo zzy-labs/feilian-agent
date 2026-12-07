@@ -29,6 +29,10 @@ pub struct ToolOutput {
     pub content: String,
     /// Reported to the model as a failed tool call rather than aborting the turn.
     pub is_error: bool,
+    /// Notes from the harness rather than the tool: "output was truncated",
+    /// "the command was denied". Rendered outside the untrusted block so the
+    /// model can tell our words from the tool's data.
+    pub notices: Vec<String>,
 }
 
 impl ToolOutput {
@@ -36,6 +40,7 @@ impl ToolOutput {
         Self {
             content: content.into(),
             is_error: false,
+            notices: Vec::new(),
         }
     }
 
@@ -43,7 +48,13 @@ impl ToolOutput {
         Self {
             content: content.into(),
             is_error: true,
+            notices: Vec::new(),
         }
+    }
+
+    pub fn with_notice(mut self, notice: impl Into<String>) -> Self {
+        self.notices.push(notice.into());
+        self
     }
 }
 

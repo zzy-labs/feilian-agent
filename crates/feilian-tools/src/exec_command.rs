@@ -57,17 +57,28 @@ impl Tool for ExecCommand {
 }
 
 fn format_output(output: &ExecOutput) -> ToolOutput {
+    let stdout = output.stdout_lossy();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+
     // Plain text rather than JSON: the model reads this directly, and the
     // structure it needs (status, streams) is obvious without parsing.
     let mut content = format!("exit_code: {}\nstdout:\n", output.status);
-    content.push_str(&truncate(&output.stdout_lossy()));
+    content.push_str(&truncate(&stdout));
     content.push_str("\nstderr:\n");
-    content.push_str(&truncate(&String::from_utf8_lossy(&output.stderr)));
+    content.push_str(&truncate(&stderr));
 
-    ToolOutput {
+    let mut result = ToolOutput {
         content,
         is_error: output.status != 0,
+        notices: Vec::new(),
+    };
+    if stdout.chars().count() > MAX_CAPTURE_CHARS || stderr.chars().count() > MAX_CAPTURE_CHARS {
+        // Cutting output silently makes a model believe it saw everything.
+        result.notices.push(
+            "output was truncated; re-run with a narrower command if you need the rest".to_owned(),
+        );
     }
+    result
 }
 
 fn truncate(text: &str) -> String {

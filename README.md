@@ -12,6 +12,7 @@ process model; code execution and sandboxing reuse foundation crates from
 |---|---|
 | [docs/architecture.md](docs/architecture.md) | Architecture draft, decisions, milestones, risks |
 | [docs/toolchain.md](docs/toolchain.md) | Toolchain conventions and where they differ from codex |
+| [docs/prompts.md](docs/prompts.md) | Prompt files, trust levels, snapshots, debug command |
 | [docs/research/hermes-agent.md](docs/research/hermes-agent.md) | hermes-agent architecture study |
 | [docs/research/codex.md](docs/research/codex.md) | codex reuse feasibility study |
 | [AGENTS.md](AGENTS.md) | Rules for agents and contributors working in this repo |
