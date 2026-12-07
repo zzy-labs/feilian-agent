@@ -202,6 +202,7 @@ impl Gateway {
                 .lock()
                 .map(|sessions| sessions.contains(session_id))
                 .unwrap_or(false),
+            timeout: std::time::Duration::from_secs(self.model.approval_timeout_secs),
         }));
         if let Some(home) = &self.model.home {
             agent = agent.with_homes(home.clone(), home.join("skills"));

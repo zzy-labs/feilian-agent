@@ -118,6 +118,145 @@ impl Client {
         }
     }
 
+    pub async fn resume_session(
+        &mut self,
+        session_id: &str,
+        interactive: Option<bool>,
+    ) -> Result<SessionInfo> {
+        match self
+            .call(Request::SessionResume {
+                session_id: session_id.to_owned(),
+                interactive,
+            })
+            .await?
+        {
+            Response::Session { session } => Ok(session),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
+    pub async fn im_binding_get(
+        &mut self,
+        platform: &str,
+        account_id: &str,
+        chat_id: &str,
+        thread_id: &str,
+    ) -> Result<Option<feilian_protocol::ImBindingInfo>> {
+        match self
+            .call(Request::ImBindingGet {
+                platform: platform.to_owned(),
+                account_id: account_id.to_owned(),
+                chat_id: chat_id.to_owned(),
+                thread_id: thread_id.to_owned(),
+            })
+            .await?
+        {
+            Response::ImBinding { binding } => Ok(binding),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
+    pub async fn im_binding_set(
+        &mut self,
+        platform: &str,
+        account_id: &str,
+        chat_id: &str,
+        thread_id: &str,
+        session_id: &str,
+    ) -> Result<feilian_protocol::ImBindingInfo> {
+        match self
+            .call(Request::ImBindingSet {
+                platform: platform.to_owned(),
+                account_id: account_id.to_owned(),
+                chat_id: chat_id.to_owned(),
+                thread_id: thread_id.to_owned(),
+                session_id: session_id.to_owned(),
+            })
+            .await?
+        {
+            Response::ImBinding {
+                binding: Some(binding),
+            } => Ok(binding),
+            Response::ImBinding { binding: None } => Err(ClientError::Daemon(
+                "daemon returned empty IM binding after upsert".to_owned(),
+            )),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
+    pub async fn im_event_claim(
+        &mut self,
+        platform: &str,
+        event_id: &str,
+        ttl_secs: i64,
+    ) -> Result<bool> {
+        match self
+            .call(Request::ImEventClaim {
+                platform: platform.to_owned(),
+                event_id: event_id.to_owned(),
+                ttl_secs,
+            })
+            .await?
+        {
+            Response::ImEventClaimed { claimed } => Ok(claimed),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
+    pub async fn im_cursor_get(
+        &mut self,
+        platform: &str,
+        account_id: &str,
+    ) -> Result<Option<String>> {
+        match self
+            .call(Request::ImCursorGet {
+                platform: platform.to_owned(),
+                account_id: account_id.to_owned(),
+            })
+            .await?
+        {
+            Response::ImCursor { cursor } => Ok(cursor),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
+    pub async fn im_cursor_set(
+        &mut self,
+        platform: &str,
+        account_id: &str,
+        cursor: &str,
+    ) -> Result<()> {
+        match self
+            .call(Request::ImCursorSet {
+                platform: platform.to_owned(),
+                account_id: account_id.to_owned(),
+                cursor: cursor.to_owned(),
+            })
+            .await?
+        {
+            Response::ImCursor { .. } => Ok(()),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
     /// Full message history of a session, oldest first.
     pub async fn messages(
         &mut self,

@@ -238,6 +238,7 @@ impl GatewaySubagentRunner {
             mode: ApprovalMode::DontAsk,
             sandboxed: feilian_exec::sandbox_available(),
             interactive: false,
+            timeout: std::time::Duration::from_secs(self.gateway.model.approval_timeout_secs),
         })
     }
 

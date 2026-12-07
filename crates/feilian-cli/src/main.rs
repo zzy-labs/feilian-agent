@@ -4,6 +4,8 @@
 //! are front-end commands. Everything that talks to sessions goes through
 //! `feilian-client`.
 
+mod im;
+
 use std::error::Error;
 use std::io::IsTerminal;
 use std::process::ExitCode;
@@ -46,6 +48,7 @@ fn main() -> ExitCode {
             Ok(())
         }
         Some("doctor") => runtime.block_on(doctor()),
+        Some("im") => runtime.block_on(im::run_im_cmd(&args[2..])),
         Some("config") => config_cmd(&args[2..]),
         Some("--version" | "-V" | "version") => {
             print_version();
@@ -89,7 +92,7 @@ fn print_version() {
 
 fn print_usage() {
     eprintln!(
-        "usage: feilian [tui|serve|run <prompt>|sessions|prompt [anthropic]|doctor|config|version]"
+        "usage: feilian [tui|serve|run <prompt>|sessions|im <cmd>|prompt [anthropic]|doctor|config|version]"
     );
 }
 
@@ -188,13 +191,46 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         model.provider, model.wire, model.model, model.base_url
     );
 
-    Arc::new(feilian_gateway::Gateway::new(
-        store,
-        model,
-        std::env::current_dir()?,
-    ))
-    .serve(&socket)
-    .await?;
+    let cwd = std::env::current_dir()?;
+    let im_enabled = feilian_im::any_enabled(&home);
+    let gateway = Arc::new(feilian_gateway::Gateway::new(store, model, cwd.clone()));
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let gw_task = tokio::spawn({
+        let gw = Arc::clone(&gateway);
+        let sock = socket.clone();
+        let rx = shutdown_rx.clone();
+        async move { gw.serve_with_ready(&sock, Some(ready_tx), rx).await }
+    });
+
+    if im_enabled {
+        let _ = ready_rx.await;
+    }
+
+    let im_task = im_enabled.then(|| {
+        let home_clone = home.clone();
+        let sock_clone = socket.clone();
+        let rx = shutdown_rx.clone();
+        tokio::spawn(async move {
+            if let Err(err) = feilian_im::run(&home_clone, &sock_clone, cwd, rx).await {
+                eprintln!("IM gateway exited: {err}");
+            }
+        })
+    });
+
+    tokio::select! {
+        res = gw_task => {
+            let _ = shutdown_tx.send(true);
+            res??;
+        }
+        _ = tokio::signal::ctrl_c() => {
+            let _ = shutdown_tx.send(true);
+        }
+    }
+    if let Some(task) = im_task {
+        let _ = task.await;
+    }
     Ok(())
 }
 
@@ -318,6 +354,7 @@ async fn doctor() -> Result<(), Box<dyn Error>> {
             println!("config:       error ({error})");
         }
     }
+    im::print_doctor_im(&home);
     Ok(())
 }
 

@@ -34,6 +34,9 @@ pub enum Request {
     SessionList,
     SessionResume {
         session_id: String,
+        /// Optional override on resume so daemon restarts preserve interactive status.
+        #[serde(default)]
+        interactive: Option<bool>,
     },
     /// Run one turn. Events stream back on the same connection while it runs.
     TurnStart {
@@ -88,6 +91,38 @@ pub enum Request {
         session_id: String,
         mode: String,
     },
+    /// Look up the active session bound to an IM conversation/thread scope.
+    ImBindingGet {
+        platform: String,
+        account_id: String,
+        chat_id: String,
+        thread_id: String,
+    },
+    /// Bind or rebind an IM conversation/thread scope to an existing session.
+    ImBindingSet {
+        platform: String,
+        account_id: String,
+        chat_id: String,
+        thread_id: String,
+        session_id: String,
+    },
+    /// Atomically claim an inbound IM event id within a TTL window.
+    ImEventClaim {
+        platform: String,
+        event_id: String,
+        ttl_secs: i64,
+    },
+    /// Read a persisted polling cursor for an IM account.
+    ImCursorGet {
+        platform: String,
+        account_id: String,
+    },
+    /// Persist a polling cursor for an IM account.
+    ImCursorSet {
+        platform: String,
+        account_id: String,
+        cursor: String,
+    },
 }
 
 /// The answer to a [`Request`].
@@ -129,9 +164,29 @@ pub enum Response {
     ModeUpdated {
         mode: String,
     },
+    ImBinding {
+        binding: Option<ImBindingInfo>,
+    },
+    ImEventClaimed {
+        claimed: bool,
+    },
+    ImCursor {
+        cursor: Option<String>,
+    },
     Error {
         message: String,
     },
+}
+
+/// Active binding between an IM conversation/thread and a daemon session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImBindingInfo {
+    pub platform: String,
+    pub account_id: String,
+    pub chat_id: String,
+    pub thread_id: String,
+    pub session_id: String,
+    pub updated_at: i64,
 }
 
 /// A session as a client sees it.

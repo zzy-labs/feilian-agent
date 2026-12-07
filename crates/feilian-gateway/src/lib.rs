@@ -16,14 +16,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use feilian_config::{CliOverrides, HooksSection, ResolvedConfig, WireKind};
 use feilian_core::TurnControl;
-use feilian_protocol::{PROTOCOL_VERSION, Request, Response, ServerEvent, SessionInfo};
-use feilian_store::{NewSession, Store, StoreError};
+use feilian_protocol::{Request, Response, ServerEvent};
+use feilian_store::{Store, StoreError};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
 
 mod approver;
+mod im_rpc;
 mod reviewer;
+mod session_rpc;
 mod subagent;
 mod turn;
 
@@ -59,6 +61,7 @@ pub struct ModelConfig {
     pub approval_mode: ApprovalMode,
     pub allow_rules: Vec<String>,
     pub deny_rules: Vec<String>,
+    pub approval_timeout_secs: u64,
     pub auto_review: bool,
     pub review_model: String,
     pub compact_trigger_messages: usize,
@@ -84,6 +87,7 @@ impl From<ResolvedConfig> for ModelConfig {
             approval_mode: cfg.approval_mode,
             allow_rules: cfg.allow_rules,
             deny_rules: cfg.deny_rules,
+            approval_timeout_secs: cfg.approval_timeout_secs,
             auto_review: cfg.auto_review,
             review_model: cfg.review_model,
             compact_trigger_messages: cfg.compact_trigger_messages,
@@ -187,10 +191,45 @@ impl Gateway {
 
     /// Bind the socket and serve forever.
     pub async fn serve(self: Arc<Self>, socket: &Path) -> Result<()> {
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        self.serve_with_shutdown(socket, rx).await
+    }
+
+    /// Bind the socket and serve until `shutdown` signals `true`.
+    pub async fn serve_with_shutdown(
+        self: Arc<Self>,
+        socket: &Path,
+        shutdown: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<()> {
+        self.serve_with_ready(socket, None, shutdown).await
+    }
+
+    /// Bind the socket, signal readiness, and serve until `shutdown` signals `true`.
+    pub async fn serve_with_ready(
+        self: Arc<Self>,
+        socket: &Path,
+        ready: Option<tokio::sync::oneshot::Sender<()>>,
+        mut shutdown: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<()> {
         let (listener, expected_uid) = Self::bind(socket).await?;
+        if let Some(tx) = ready {
+            let _ = tx.send(());
+        }
 
         loop {
-            let (stream, _peer) = listener.accept().await.map_err(GatewayError::Accept)?;
+            if *shutdown.borrow() {
+                return Ok(());
+            }
+            let accept_res = tokio::select! {
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                res = listener.accept() => res,
+            };
+            let (stream, _peer) = accept_res.map_err(GatewayError::Accept)?;
             match stream.peer_cred() {
                 Ok(cred) if cred.uid() == expected_uid => {}
                 Ok(_) => {
@@ -270,6 +309,11 @@ impl Gateway {
             | Request::SessionEvents { .. }
             | Request::SessionSubscribe { .. }
             | Request::SessionModeSet { .. } => self.dispatch_session(conn_id, request, writer),
+            Request::ImBindingGet { .. }
+            | Request::ImBindingSet { .. }
+            | Request::ImEventClaim { .. }
+            | Request::ImCursorGet { .. }
+            | Request::ImCursorSet { .. } => self.dispatch_im_rpc(request, writer),
             Request::SessionCompact { session_id } => {
                 self.compact_session(conn_id, &session_id, writer).await
             }
@@ -278,135 +322,6 @@ impl Gateway {
                 Ok(())
             }
         }
-    }
-
-    fn dispatch_session(
-        &self,
-        conn_id: u64,
-        request: Request,
-        writer: &mpsc::UnboundedSender<String>,
-    ) -> Result<()> {
-        match request {
-            Request::Initialize {
-                client: _,
-                protocol_version,
-            } => {
-                if protocol_version != PROTOCOL_VERSION {
-                    write_json(
-                        writer,
-                        &Response::Error {
-                            message: format!(
-                                "protocol mismatch: client speaks v{protocol_version}, daemon speaks v{PROTOCOL_VERSION}"
-                            ),
-                        },
-                    );
-                    return Ok(());
-                }
-                write_json(
-                    writer,
-                    &Response::Initialized {
-                        protocol_version: PROTOCOL_VERSION,
-                    },
-                );
-            }
-            Request::SessionCreate {
-                title,
-                cwd,
-                interactive,
-            } => self.create_session_rpc(title, cwd, interactive, writer)?,
-            Request::SessionList => {
-                let sessions = self.store.list_sessions(50)?.iter().map(to_info).collect();
-                write_json(writer, &Response::Sessions { sessions });
-            }
-            Request::SessionResume { session_id } => match self.store.session(&session_id)? {
-                Some(session) => write_json(
-                    writer,
-                    &Response::Session {
-                        session: to_info(&session),
-                    },
-                ),
-                None => write_json(
-                    writer,
-                    &Response::Error {
-                        message: format!("no such session: {session_id}"),
-                    },
-                ),
-            },
-            Request::SessionMessages { session_id } => {
-                let messages = self
-                    .store
-                    .messages(&session_id)?
-                    .into_iter()
-                    .map(|message| feilian_protocol::StoredMessage {
-                        seq: message.seq,
-                        role: message.role,
-                        content: message.content,
-                    })
-                    .collect();
-                write_json(writer, &Response::Messages { messages });
-            }
-            Request::SessionEvents {
-                session_id,
-                from_seq,
-            } => {
-                let events = self
-                    .store
-                    .events_since(&session_id, from_seq)?
-                    .into_iter()
-                    .filter_map(|(seq, payload)| {
-                        serde_json::from_str(&payload)
-                            .ok()
-                            .map(|payload| feilian_protocol::StoredEvent { seq, payload })
-                    })
-                    .collect();
-                write_json(writer, &Response::Events { events });
-            }
-            Request::SessionSubscribe {
-                session_id,
-                from_seq,
-            } => {
-                self.subscribe_conn(conn_id, &session_id, from_seq, writer)?;
-            }
-            Request::SessionModeSet { session_id, mode } => {
-                self.set_session_mode(&session_id, &mode, writer)?;
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
-    fn create_session_rpc(
-        &self,
-        title: String,
-        cwd: String,
-        interactive: Option<bool>,
-        writer: &mpsc::UnboundedSender<String>,
-    ) -> Result<()> {
-        let mode = self.model.approval_mode;
-        let session = self.store.create_session(NewSession {
-            title,
-            cwd,
-            provider: Some(self.model.base_url.clone()),
-            model: Some(self.model.model.clone()),
-            parent_id: None,
-        })?;
-        if let Ok(mut modes) = self.session_modes.lock() {
-            modes.insert(session.id.clone(), mode);
-        }
-        if let Ok(mut sessions) = self.interactive_sessions.lock() {
-            if interactive.unwrap_or(true) {
-                sessions.insert(session.id.clone());
-            } else {
-                sessions.remove(&session.id);
-            }
-        }
-        write_json(
-            writer,
-            &Response::Session {
-                session: to_info(&session),
-            },
-        );
-        Ok(())
     }
 
     fn dispatch_turn_control(
@@ -524,159 +439,6 @@ impl Gateway {
         }
     }
 
-    fn subscribe_conn(
-        &self,
-        conn_id: u64,
-        session_id: &str,
-        from_seq: Option<i64>,
-        writer: &mpsc::UnboundedSender<String>,
-    ) -> Result<()> {
-        if self.store.session(session_id)?.is_none() {
-            write_json(
-                writer,
-                &Response::Error {
-                    message: format!("no such session: {session_id}"),
-                },
-            );
-            return Ok(());
-        }
-        let Ok(mut hub) = self.hub.lock() else {
-            return Ok(());
-        };
-        for list in hub.watchers.values_mut() {
-            list.retain(|(wid, _)| *wid != conn_id);
-        }
-        let events = self.store.events_since(session_id, from_seq.unwrap_or(1))?;
-        let last_seq = events.last().map(|(seq, _)| *seq).unwrap_or(0);
-        write_json(
-            writer,
-            &Response::Subscribed {
-                session_id: session_id.to_owned(),
-                last_seq,
-            },
-        );
-        for (_, payload) in events {
-            let _ = writer.send(payload);
-        }
-        hub.watchers
-            .entry(session_id.to_owned())
-            .or_default()
-            .push((conn_id, writer.clone()));
-        Ok(())
-    }
-
-    fn unsubscribe_conn(&self, conn_id: u64) {
-        if let Ok(mut hub) = self.hub.lock() {
-            for list in hub.watchers.values_mut() {
-                list.retain(|(wid, wtx)| *wid != conn_id && !wtx.is_closed());
-            }
-        }
-    }
-
-    async fn compact_session(
-        self: &Arc<Self>,
-        conn_id: u64,
-        session_id: &str,
-        writer: &mpsc::UnboundedSender<String>,
-    ) -> Result<()> {
-        let busy = self
-            .running
-            .lock()
-            .map(|r| r.contains_key(session_id))
-            .unwrap_or(false);
-        if busy {
-            write_json(
-                writer,
-                &Response::Error {
-                    message: "cannot compact while a turn is running on this session".to_owned(),
-                },
-            );
-            return Ok(());
-        }
-        let workspace = self.session_workspace(session_id)?;
-        let control = Arc::new(TurnControl::new());
-        let agent = self.build_session_agent(
-            session_id,
-            &workspace,
-            writer,
-            control,
-            Some((conn_id, writer.clone())),
-        );
-        match agent.force_compact(session_id).await {
-            Ok((_, before_messages, after_messages)) => {
-                if let Ok(mut tokens) = self.session_tokens.lock() {
-                    tokens.remove(session_id);
-                }
-                let evt = ServerEvent::SessionCompacted {
-                    session_id: session_id.to_owned(),
-                    before_messages,
-                    after_messages,
-                };
-                self.publish(session_id, &evt, Some((conn_id, writer)));
-                write_json(
-                    writer,
-                    &Response::Compacted {
-                        before_messages,
-                        after_messages,
-                    },
-                );
-            }
-            Err(error) => {
-                write_json(
-                    writer,
-                    &Response::Error {
-                        message: format!("compaction failed: {error}"),
-                    },
-                );
-            }
-        }
-        Ok(())
-    }
-
-    fn set_session_mode(
-        &self,
-        session_id: &str,
-        mode: &str,
-        writer: &mpsc::UnboundedSender<String>,
-    ) -> Result<()> {
-        let Some(parsed) = ApprovalMode::parse(mode) else {
-            write_json(
-                writer,
-                &Response::Error {
-                    message: format!(
-                        "unknown approval mode `{mode}`; expected default, auto, dont_ask, or bypass"
-                    ),
-                },
-            );
-            return Ok(());
-        };
-        if self.store.session(session_id)?.is_none() {
-            write_json(
-                writer,
-                &Response::Error {
-                    message: format!("no such session: {session_id}"),
-                },
-            );
-            return Ok(());
-        }
-        if let Ok(mut modes) = self.session_modes.lock() {
-            modes.insert(session_id.to_owned(), parsed);
-        }
-        let normalized = match parsed {
-            ApprovalMode::Default => "default",
-            ApprovalMode::Auto => "auto",
-            ApprovalMode::DontAsk => "dont_ask",
-            ApprovalMode::Bypass => "bypass",
-        };
-        write_json(
-            writer,
-            &Response::ModeUpdated {
-                mode: normalized.to_owned(),
-            },
-        );
-        Ok(())
-    }
-
     /// Register a turn, returning its control handle. `None` means the session
     /// already has one in flight.
     pub(crate) fn mark_running(&self, session_id: &str) -> Option<Arc<TurnControl>> {
@@ -753,14 +515,5 @@ impl Gateway {
 pub(crate) fn write_json<T: serde::Serialize>(writer: &mpsc::UnboundedSender<String>, value: &T) {
     if let Ok(line) = serde_json::to_string(value) {
         let _ = writer.send(line);
-    }
-}
-
-fn to_info(session: &feilian_store::Session) -> SessionInfo {
-    SessionInfo {
-        id: session.id.clone(),
-        title: session.title.clone(),
-        cwd: session.cwd.clone(),
-        updated_at: session.updated_at,
     }
 }

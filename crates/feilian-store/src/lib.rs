@@ -18,16 +18,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
+mod im;
 mod plans;
 mod sessions;
 mod tool_calls;
 
+pub use im::ImBinding;
 pub use tool_calls::ToolCallRecord;
 
 /// Numbered schema migrations. Append only; never edit one that has shipped.
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/001_init.sql")),
     (2, include_str!("../migrations/002_plans.sql")),
+    (3, include_str!("../migrations/003_im_bindings.sql")),
 ];
 
 #[derive(Debug, thiserror::Error)]

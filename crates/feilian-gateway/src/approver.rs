@@ -77,6 +77,7 @@ pub(crate) struct ClientApprover {
     /// True when the platform sandbox is enforcing. With the sandbox running, a
     /// command cannot reach the network or write outside the workspace.
     pub(crate) sandboxed: bool,
+    pub(crate) timeout: std::time::Duration,
 }
 
 impl Approver for ClientApprover {
@@ -146,7 +147,7 @@ impl ClientApprover {
             },
         );
 
-        match tokio::time::timeout(std::time::Duration::from_secs(120), receiver).await {
+        match tokio::time::timeout(self.timeout, receiver).await {
             Ok(Ok(true)) => ApprovalDecision::Allow,
             Ok(Ok(false)) => ApprovalDecision::Deny("the user declined".to_owned()),
             Ok(Err(_)) => ApprovalDecision::Deny("the client disconnected".to_owned()),
@@ -193,7 +194,32 @@ mod tests {
             mode,
             interactive,
             sandboxed,
+            timeout: std::time::Duration::from_secs(120),
         }
+    }
+
+    #[tokio::test]
+    async fn timeout_fails_closed_with_deny() {
+        let (writer, mut rx) = mpsc::unbounded_channel();
+        let gate = ClientApprover {
+            policy: Policy::new(),
+            approvals: Arc::new(ApprovalRegistry::default()),
+            writer,
+            judge: None,
+            mode: ApprovalMode::Default,
+            interactive: true,
+            sandboxed: true,
+            timeout: std::time::Duration::from_millis(5),
+        };
+        let args = json!({ "command": "rm -rf build" });
+        let decision = gate
+            .review(ApprovalRequest {
+                tool: "exec_command",
+                arguments: &args,
+            })
+            .await;
+        assert!(matches!(decision, ApprovalDecision::Deny(msg) if msg.contains("timed out")));
+        assert!(rx.try_recv().is_ok());
     }
 
     #[tokio::test]

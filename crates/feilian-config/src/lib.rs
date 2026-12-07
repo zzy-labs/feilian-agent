@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub mod im;
 pub mod secrets;
+
+pub use im::{FeishuConfig, ImSection, ResolvedFeishuConfig, resolve_feishu};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -24,6 +27,12 @@ pub enum ConfigError {
     MissingModel(String),
     #[error("missing API key ({env_var}) for provider {provider}")]
     MissingApiKey { provider: String, env_var: String },
+    #[error("missing {field} for IM platform {platform}: {hint}")]
+    MissingImSetting {
+        platform: String,
+        field: &'static str,
+        hint: String,
+    },
     #[error("keychain error: {0}")]
     Keychain(String),
 }
@@ -148,6 +157,8 @@ pub struct FileConfig {
     pub memory: MemorySection,
     #[serde(default)]
     pub hooks: HooksSection,
+    #[serde(default)]
+    pub im: ImSection,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -158,6 +169,8 @@ pub struct ApprovalSection {
     pub allow: Vec<String>,
     #[serde(default)]
     pub deny: Vec<String>,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -250,6 +263,7 @@ pub struct ResolvedConfig {
     pub approval_mode: ApprovalMode,
     pub allow_rules: Vec<String>,
     pub deny_rules: Vec<String>,
+    pub approval_timeout_secs: u64,
     pub auto_review: bool,
     pub review_model: String,
     pub compact_trigger_messages: usize,
@@ -391,6 +405,13 @@ pub fn resolve(home: &Path, cli: &CliOverrides) -> Result<ResolvedConfig> {
         .or(file.approval.mode)
         .unwrap_or(ApprovalMode::Auto);
 
+    let approval_timeout_secs = std::env::var("FEILIAN_APPROVAL_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .or(file.approval.timeout_secs)
+        .unwrap_or(120)
+        .clamp(10, 1800);
+
     let env_review = std::env::var("FEILIAN_AUTO_REVIEW")
         .ok()
         .map(|v| v != "off" && v != "0");
@@ -434,6 +455,7 @@ pub fn resolve(home: &Path, cli: &CliOverrides) -> Result<ResolvedConfig> {
         approval_mode,
         allow_rules: file.approval.allow,
         deny_rules: file.approval.deny,
+        approval_timeout_secs,
         auto_review,
         review_model,
         compact_trigger_messages,

@@ -1,4 +1,6 @@
 use super::*;
+use feilian_protocol::PROTOCOL_VERSION;
+use feilian_store::NewSession;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 fn test_model() -> ModelConfig {
@@ -12,6 +14,7 @@ fn test_model() -> ModelConfig {
         approval_mode: ApprovalMode::Auto,
         allow_rules: Vec::new(),
         deny_rules: Vec::new(),
+        approval_timeout_secs: 120,
         auto_review: false,
         review_model: "deepseek-flash".to_owned(),
         compact_trigger_messages: 40,
@@ -295,4 +298,106 @@ async fn read_only_subagent_approver_blocks_writes_and_unlisted_shell() {
             .await,
         ApprovalDecision::Deny(_)
     ));
+}
+
+#[tokio::test]
+async fn im_rpc_persists_bindings_events_and_cursors_and_handles_missing_session() {
+    let dir = std::env::temp_dir().join(format!("feilian-gw-im-rpc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+
+    let store = Arc::new(Store::open(dir.join("state.db")).expect("store"));
+    let session = store
+        .create_session(NewSession {
+            title: "im".to_owned(),
+            cwd: "/tmp/ws".to_owned(),
+            provider: None,
+            model: None,
+            parent_id: None,
+        })
+        .expect("session");
+    let gateway = Arc::new(Gateway::new(Arc::clone(&store), test_model(), &dir));
+    let (client_stream, server_stream) = tokio::net::UnixStream::pair().expect("pair");
+    let server = tokio::spawn({
+        let gw = Arc::clone(&gateway);
+        async move { gw.handle(server_stream).await }
+    });
+
+    let (read_half, mut write_half) = client_stream.into_split();
+    let mut reader = BufReader::new(read_half);
+
+    let mut rpc = async |req: Request| -> Response {
+        let mut line = serde_json::to_string(&req).expect("serialize");
+        line.push('\n');
+        write_half.write_all(line.as_bytes()).await.expect("write");
+        let mut out = String::new();
+        reader.read_line(&mut out).await.expect("read");
+        serde_json::from_str(out.trim()).expect("response")
+    };
+
+    assert!(matches!(
+        rpc(Request::ImBindingSet {
+            platform: "feishu".to_owned(),
+            account_id: "cli_1".to_owned(),
+            chat_id: "oc_1".to_owned(),
+            thread_id: String::new(),
+            session_id: "missing".to_owned(),
+        })
+        .await,
+        Response::Error { .. }
+    ));
+
+    let bound = rpc(Request::ImBindingSet {
+        platform: "feishu".to_owned(),
+        account_id: "cli_1".to_owned(),
+        chat_id: "oc_1".to_owned(),
+        thread_id: String::new(),
+        session_id: session.id.clone(),
+    })
+    .await;
+    assert!(matches!(
+        bound,
+        Response::ImBinding {
+            binding: Some(ref info)
+        } if info.session_id == session.id
+    ));
+
+    assert_eq!(
+        rpc(Request::ImEventClaim {
+            platform: "feishu".to_owned(),
+            event_id: "evt_1".to_owned(),
+            ttl_secs: 600,
+        })
+        .await,
+        Response::ImEventClaimed { claimed: true }
+    );
+    assert_eq!(
+        rpc(Request::ImEventClaim {
+            platform: "feishu".to_owned(),
+            event_id: "evt_1".to_owned(),
+            ttl_secs: 600,
+        })
+        .await,
+        Response::ImEventClaimed { claimed: false }
+    );
+
+    assert!(matches!(
+        rpc(Request::SessionResume {
+            session_id: session.id.clone(),
+            interactive: Some(true),
+        })
+        .await,
+        Response::Session { .. }
+    ));
+    assert!(
+        gateway
+            .interactive_sessions
+            .lock()
+            .expect("lock")
+            .contains(&session.id)
+    );
+
+    drop(write_half);
+    let _ = server.await;
+    let _ = std::fs::remove_dir_all(&dir);
 }

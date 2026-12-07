@@ -19,14 +19,26 @@ Boundary position: **Layer 3** (already registered in `.github/scripts/verify_bo
 
 ```
 crates/feilian-im/src/
-  lib.rs          AdapterManager, PairingGuard, ImRouter, SessionBinding RPCs
-  adapter.rs      ImAdapter trait, InboundMessage, OutboundChunk, StreamPolicy
-  stream.rs       Debounced progressive draft streamer + code-fence chunk splitter
-  feishu.rs       [M4] Feishu/Lark outbound WS client + Schema 2.0 interactive cards
-  telegram.rs     [M5] Telegram Bot API long polling, forum topics, inline keyboards
-  dingtalk.rs     [Deferred post-M5] DingTalk Stream mode WS + sessionWebhook / AI Card
-  qq.rs           [Deferred post-M5] QQ Bot API v2 WS Gateway + Heartbeat/Resume
-  wecom.rs        [Deferred post-M5] Enterprise WeCom AES callback + active reply
+  lib.rs              Feishu gateway runner, adapter wiring
+  adapter.rs          ImAdapter trait, InboundEvent, ReplyAnchor, ReplyStream
+  chunking.rs         Markdown code-fence-aware splitter and safe fence formatter
+  pairing.rs          8-char unambiguous DM pairing store + brute-force lockout
+  router/
+    mod.rs            Daemon RPC routing, session binding, turn streaming, Typing hooks
+    actions.rs        Slash commands (/new, /compact, /sessions, /mode, /stop, /redirect), interactive card callbacks
+  feishu/
+    mod.rs            Outbound protobuf WebSocket loop & ImAdapter implementation
+    inbound.rs        Mention stripping, post/text parsing, thread/user scope, card trigger parsing
+    proto.rs          Binary Frame codec, ping/pong, multi-part fragment reassembly
+    client.rs         Tenant token refresh (Semaphore-serialized), REST/CardKit/Reaction clients
+    emoticons.rs      Official 185-entry Feishu :EmojiKey: normalization outside code spans
+    card_budget.rs    Schema 2.0 sanitizer, 28 KB budget, 5-table degradation, emoticon normalization
+    card_builder.rs   CardKit v1 & Card JSON 2.0 builders + standard_icon headers
+    stream.rs         CardKit v1 typewriter streamer, collapsible tool panel, Typing/CrossMark reactions, fallbacks
+  telegram.rs         [M5] Telegram Bot API long polling, forum topics, inline keyboards
+  dingtalk.rs         [Deferred post-M5] DingTalk Stream mode WS + sessionWebhook / AI Card
+  qq.rs               [Deferred post-M5] QQ Bot API v2 WS Gateway + Heartbeat/Resume
+  wecom.rs            [Deferred post-M5] Enterprise WeCom AES callback + active reply
 ```
 
 ### 2.1 Core Trait & Normalized Messages
@@ -103,14 +115,13 @@ IM channels expose an AI with shell/file tools (`sandboxed`, `DontAsk`). By defa
   - Active turn footer: `[Stop]` button mapped to `TurnInterrupt`.
 - **Rate limits**: Parse Telegram `parameters.retry_after` on HTTP `429` and back off per-chat without dropping queued final messages.
 
-### 3.2 Feishu / Lark (`feishu.rs`)
+### 3.2 Feishu / Lark (`feishu/`) — M4 ✅ Implemented
 
-- **Transport**: Official Open Platform **Outbound WebSocket Long Connection** (`wss://` endpoint fetched via `/callback/ws/endpoint` using `app_id` + `app_secret`), eliminating any requirement for public HTTPS callbacks.
-- **Token lifecycle**: Background refresh of `tenant_access_token` (`POST /open-apis/auth/v3/tenant_access_token/internal`) 5 minutes before 2h expiry; single-flight mutex prevents refresh stampedes.
-- **3-second ACK contract**: Every WebSocket data frame (`im.message.receive_v1`, `card.action.trigger`) is acknowledged immediately on receipt and dispatched asynchronously so Feishu does not trigger redelivery. Deduplicate on `header.event_id`.
-- **Interactive Card 2.0 streaming**:
-  Reply to incoming message with an initial Card JSON (`config.update_multi: true`), then `PATCH /open-apis/im/v1/messages/<message_id>` throttled at 500 ms with markdown + live tool trace collapsible/status footer and a `[Stop]` action button (`card.action.trigger`).
-- **Thread binding**: In topic groups (`chat_mode == "topic"`) or replied threads, key on `(feishu, app_id, chat_id, root_id)` so threads stay cleanly isolated.
+- **Transport**: Pure-Rust outbound protobuf WebSocket (`wss://` endpoint fetched via `/callback/ws/endpoint` using `app_id` + `app_secret`), handling control `ping`/`pong` frames and out-of-order multi-fragment payloads (`FragmentAssembler`). No public HTTPS callback port required.
+- **Token lifecycle**: Single-flight refresh of `tenant_access_token` (`POST /open-apis/auth/v3/tenant_access_token/internal`) 5 minutes before 2h expiry via `tokio::sync::Semaphore(1)`.
+- **ACK & synchronous card callback contract**: Ordinary events (`im.message.receive_v1`) ACK `{"code": 200}` immediately (`< 3s`) and deduplicate via daemon `im_event_claim`. Card callbacks (`card.action.trigger`) await router authorization and reply within ~2.2s with `biz_rt: "0"` and base64-encoded `{toast, card}` payload for instant card replacement.
+- **Reactions & CardKit v1 streaming**: Immediately attaches Feishu's `Typing` reaction upon accepting an authorized `om_*` message, removes it on completion, and swaps to `CrossMark` on failure. Streams responses via `CardKit v1` (`POST /cardkit/v1/cards`, throttled `PUT .../content`, on-demand collapsible tool panel with `standard_icon`, `PATCH .../settings` closing with non-empty `summary.content`), falling back automatically to static Card 2.0 `PATCH` and chunked plain text. Enforces `width_mode: "fill"`, <= 5 tables (`ErrCode 11310` guard), <= 28 KB budget, and Feishu built-in `:EmojiKey:` emoticon normalization outside code spans.
+- **Thread, DM & CLI tooling**: Supports DM pairing (`feilian im pairing` / `feilian im approve feishu <CODE>`), `@mention` stripping preserving peer mentions, group per-user isolation, `#new` / `开启一个新话题` topic spawning, `feilian im setup/status/serve`, and companion skill `skills/feishu-cli/SKILL.md` for official `lark-cli` workspace workflows.
 
 ### 3.3 DingTalk (`dingtalk.rs`)
 
@@ -180,6 +191,6 @@ app_secret_env = "FEILIAN_QQ_APP_SECRET"
 
 ## 5. Rollout Order (`D5` & `docs/architecture.md §17`)
 
-1. **M4 — Feishu / Lark first**: `crates/feilian-im` core (`adapter.rs`, `stream.rs`, pairing/allowlist, `003_im_bindings.sql` in `feilian-store` exposed via daemon RPCs), **Feishu / Lark** outbound WS adapter, Schema 2.0 interactive card streaming with bounded-TTL `[Approve]` / `[Deny]` card taps, and CLI `feilian im ...` subcommands.
+1. **M4 — Feishu / Lark first ✅**: `crates/feilian-im` core (`adapter.rs`, `chunking.rs`, `pairing.rs`, `router/`), `003_im_bindings.sql` + daemon IM RPCs, **Feishu / Lark** outbound WS adapter (`feishu/`), CardKit v1 streaming + Schema 2.0 cards with bounded-TTL `[Approve]` / `[Deny]` card taps, `Typing`/`CrossMark` reactions, CLI `feilian im ...`, and `skills/feishu-cli/SKILL.md`.
 2. **M5 — Telegram second**: **Telegram** Bot API `getUpdates` long polling, `last_update_id` persistence, forum topic (`message_thread_id`) session binding, media staging, and inline keyboards over the same `ImAdapter` trait.
 3. **Post-M5 Deferred (`D5`)**: **DingTalk** Stream adapter, **QQ Bot v2** WebSocket adapter, and optional **WeCom** loopback HTTPS callback adapter (documented exception behind tunnel/reverse proxy to `docs/architecture.md §14` outbound-only default).

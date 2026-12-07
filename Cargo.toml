@@ -14,6 +14,7 @@ members = [
     "crates/feilian-prompts",
     "crates/feilian-skills",
     "crates/feilian-memory",
+    "crates/feilian-im",
     "crates/feilian-tui",
     "crates/feilian-cli",
 ]
@@ -42,6 +43,7 @@ feilian-skills = { version = "0.1.0", path = "crates/feilian-skills" }
 feilian-memory = { version = "0.1.0", path = "crates/feilian-memory" }
 feilian-gateway = { version = "0.1.0", path = "crates/feilian-gateway" }
 feilian-client = { version = "0.1.0", path = "crates/feilian-client" }
+feilian-im = { version = "0.1.0", path = "crates/feilian-im" }
 feilian-tui = { version = "0.1.0", path = "crates/feilian-tui" }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 
@@ -57,7 +59,10 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 ignore = "0.4"
 regex = "1.13"
 uuid = { version = "1", features = ["v4"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "net", "signal"] }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["rustls-tls-webpki-roots", "connect", "handshake"] }
+futures-util = "0.3"
+base64 = "0.22"
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn" }
