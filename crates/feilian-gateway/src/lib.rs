@@ -519,6 +519,12 @@ impl Gateway {
                     name: name.to_owned(),
                     is_error,
                 },
+                TurnEvent::SuspectedInjection { tool, patterns } => {
+                    ServerEvent::SuspectedInjection {
+                        tool: tool.to_owned(),
+                        patterns,
+                    }
+                }
             };
             // Unbounded: the model can emit faster than the socket drains, and
             // dropping deltas would corrupt what the user sees.

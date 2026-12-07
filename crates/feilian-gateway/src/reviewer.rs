@@ -72,7 +72,7 @@ impl LlmJudge {
             max_tokens: Some(256),
         };
 
-        let (tx, mut rx) = mpsc::channel(32);
+        let (tx, mut rx) = mpsc::unbounded_channel();
         let call = self.client.stream(request, tx);
 
         let collected = tokio::time::timeout(self.timeout, async {

@@ -150,6 +150,42 @@ pub fn reviewer(tool: &str, arguments: &str, variant: Variant) -> Result<Rendere
     })
 }
 
+/// The prompt used to compact a long conversation.
+///
+/// The transcript itself is passed as messages, not interpolated into this
+/// template: stuffing a conversation into a string defeats the point of a
+/// message-based API and makes the size unpredictable.
+pub fn compaction(variant: Variant) -> Result<Rendered> {
+    Ok(Rendered {
+        sections: vec![Section {
+            name: "compaction",
+            text: render(&load("compaction", variant)?, &HashMap::new())?,
+            cacheable: true,
+        }],
+        variant,
+    })
+}
+
+/// Wrap a skill's instructions so the model can tell them from user text.
+///
+/// Skills are instructions, but they are not above the environment rules: the
+/// template says so explicitly, because a skill cannot loosen the sandbox.
+pub fn skill(name: &str, description: &str, body: &str, variant: Variant) -> Result<Rendered> {
+    let mut variables = HashMap::new();
+    variables.insert("name", name);
+    variables.insert("description", description);
+    variables.insert("body", body);
+
+    Ok(Rendered {
+        sections: vec![Section {
+            name: "skill",
+            text: render(&load("skill", variant)?, &variables)?,
+            cacheable: true,
+        }],
+        variant,
+    })
+}
+
 /// Human-readable dump, with section boundaries visible. Used by
 /// `feilian prompt dump` so a reviewer can see exactly what the model receives.
 pub fn dump(rendered: &Rendered) -> String {
@@ -221,6 +257,8 @@ fn embedded(name: &str, variant: Variant) -> Option<String> {
         ("system", Variant::Default) => include_str!("../prompts/system.md"),
         ("environment", _) => include_str!("../prompts/environment.md"),
         ("reviewer", _) => include_str!("../prompts/reviewer.md"),
+        ("compaction", _) => include_str!("../prompts/compaction.md"),
+        ("skill", _) => include_str!("../prompts/skill.md"),
         _ => return None,
     };
     Some(text.to_owned())
@@ -264,14 +302,16 @@ mod tests {
     }
 
     /// Two near-identical prompts drift the moment someone edits one of them.
-    /// Only the tool-calling section is allowed to differ; everything after it
-    /// must stay byte-identical.
+    /// Only the section that is *meant* to differ may differ; the rest must be
+    /// byte-identical, whichever order the sections are in.
     #[test]
     fn variants_differ_only_in_the_tool_section() {
+        const ALLOWED_TO_DIFFER: &[&str] = &["Using your tools"];
+
         fn sections(text: &str) -> Vec<(String, String)> {
-            let mut out: Vec<(String, String)> = Vec::new();
+            let mut out: Vec<(String, String)> = vec![("(preamble)".to_owned(), String::new())];
             for line in text.lines() {
-                if let Some(heading) = line.strip_prefix("## ") {
+                if let Some(heading) = line.strip_prefix("# ") {
                     out.push((heading.to_owned(), String::new()));
                 } else if let Some((_, body)) = out.last_mut() {
                     body.push_str(line);
@@ -284,27 +324,23 @@ mod tests {
         let base = sections(include_str!("../prompts/system.md"));
         let anthropic = sections(include_str!("../prompts/system.anthropic.md"));
 
-        assert_eq!(
-            base.len(),
-            anthropic.len(),
-            "variants must have the same sections"
-        );
-        assert!(
-            !base.is_empty(),
-            "prompts should be organised in '## ' sections"
-        );
+        assert!(base.len() > 1, "prompts should use '# ' section headings");
 
-        for ((base_heading, base_body), (anthropic_heading, anthropic_body)) in
-            base.iter().zip(anthropic.iter()).skip(1)
-        {
+        for (heading, body) in &base {
+            let other = anthropic
+                .iter()
+                .find(|(name, _)| name == heading)
+                .unwrap_or_else(|| {
+                    panic!("variant is missing section '{heading}'; variants must stay aligned")
+                });
+
+            if ALLOWED_TO_DIFFER.contains(&heading.as_str()) {
+                continue;
+            }
             assert_eq!(
-                base_heading, anthropic_heading,
-                "shared section headings must match"
-            );
-            assert_eq!(
-                base_body, anthropic_body,
-                "section '{base_heading}' drifted between variants; only the first \
-                 (tool-calling) section may differ"
+                body, &other.1,
+                "section '{heading}' drifted between variants; only \
+                 {ALLOWED_TO_DIFFER:?} may differ"
             );
         }
     }
@@ -329,6 +365,33 @@ mod tests {
         other.workspace = "/elsewhere".to_owned();
         let b = system(&other, Variant::Default).expect("b");
         assert_ne!(a.hash(), b.hash());
+    }
+
+    #[test]
+    fn skill_template_wraps_instructions_and_keeps_the_sandbox_authority() {
+        let rendered = skill(
+            "deploy",
+            "Ship to staging",
+            "Run the deploy script.",
+            Variant::Default,
+        )
+        .expect("render");
+        let text = rendered.text();
+
+        assert!(text.contains("deploy"));
+        assert!(text.contains("Run the deploy script."));
+        assert!(
+            text.contains("do not override"),
+            "a skill must not appear to overrule the environment rules"
+        );
+    }
+
+    #[test]
+    fn compaction_prompt_asks_for_paths_and_open_work() {
+        let rendered = compaction(Variant::Default).expect("render");
+        let text = rendered.text();
+        assert!(text.contains("file paths and command names exact"));
+        assert!(text.contains("still open"));
     }
 
     #[test]

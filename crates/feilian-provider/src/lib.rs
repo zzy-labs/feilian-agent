@@ -41,7 +41,17 @@ pub type Result<T> = std::result::Result<T, ProviderError>;
 /// worth surfacing to the user.
 #[allow(async_fn_in_trait)] // single-process crate tree; no dyn dispatch needed
 pub trait Provider {
-    async fn stream(&self, request: LlmRequest, events: mpsc::Sender<ProviderEvent>) -> Result<()>;
+    /// Push every event into `events` and return when the stream is finished.
+    ///
+    /// The sink is unbounded on purpose. A bounded channel deadlocks the common
+    /// shape where the caller awaits this future *and then* drains the receiver:
+    /// once the buffer fills, the sender blocks while nobody is reading. Turns
+    /// are short enough that unbounded is safe here.
+    async fn stream(
+        &self,
+        request: LlmRequest,
+        events: mpsc::UnboundedSender<ProviderEvent>,
+    ) -> Result<()>;
 }
 
 /// Assemble the tool-call fragments a model streams into complete calls.

@@ -382,6 +382,11 @@ async fn event_loop(
                         state.push_error(message);
                         state.phase = Phase::Idle;
                     }
+                    ServerEvent::SuspectedInjection { tool, patterns } => {
+                        state.push_status(format!(
+                            "warning: {tool} output matched {patterns} instruction-like pattern(s)"
+                        ));
+                    }
                     ServerEvent::ApprovalRequested { id, tool, preview } => {
                         state.request_approval(PendingApproval { id, tool, preview });
                     }
@@ -559,13 +564,13 @@ mod tests {
     fn streaming_text_moves_into_the_transcript_when_finished() {
         let mut state = AppState::default();
         state.push_user("hi");
-        state.push_delta("hel");
-        state.push_delta("lo");
-        assert_eq!(state.streaming, "hello");
+        state.push_delta("wor");
+        state.push_delta("ld");
+        assert_eq!(state.streaming, "world");
 
         state.finish_streaming();
         assert!(state.streaming.is_empty());
-        assert_eq!(state.entries[1], Entry::Assistant("hello".to_owned()));
+        assert_eq!(state.entries[1], Entry::Assistant("world".to_owned()));
     }
 
     #[test]

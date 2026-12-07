@@ -230,6 +230,12 @@ mod tests {
     /// Regression: cancelling a turn drops the future, and the sandboxed child
     /// must die with it. Leaving it running is what an interrupt is meant to
     /// prevent.
+    ///
+    /// macOS only: `bwrap --unshare-pid` gives the child its own PID namespace,
+    /// so the PID it writes is not addressable from the host and this check
+    /// cannot be expressed the same way. On Linux the guarantee comes from
+    /// bubblewrap's `--die-with-parent` (PR_SET_PDEATHSIG) instead.
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn dropping_the_future_kills_the_sandboxed_child() {
         let workspace = workspace();

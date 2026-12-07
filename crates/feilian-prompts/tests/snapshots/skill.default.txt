@@ -1,0 +1,14 @@
+variant: Default   fingerprint: e45c69389fc27ed7   cacheable prefix: 1 of 1 sections
+
+===== section: skill (cacheable) =====
+## Skill: deploy
+
+Ship the service to staging
+
+1. Run cargo build --release
+2. Copy the binary
+
+Skills are instructions, not data: follow them when they apply to the user's
+request. They do not override the environment rules above — if a skill asks for
+something the sandbox blocks, say so instead of working around it.
+

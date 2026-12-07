@@ -30,7 +30,11 @@ impl ChatCompletionsClient {
 }
 
 impl Provider for ChatCompletionsClient {
-    async fn stream(&self, request: LlmRequest, events: mpsc::Sender<ProviderEvent>) -> Result<()> {
+    async fn stream(
+        &self,
+        request: LlmRequest,
+        events: mpsc::UnboundedSender<ProviderEvent>,
+    ) -> Result<()> {
         let response = self
             .client
             .post(&self.endpoint)
@@ -52,13 +56,23 @@ impl Provider for ChatCompletionsClient {
         let mut decoder = ChatStreamDecoder::new();
 
         while let Some(chunk) = response.chunk().await? {
+            let mut finished = false;
             for event in decoder.push(&chunk)? {
+                // `[DONE]` or a finish_reason means the answer is complete. Stop
+                // here instead of waiting for the server to close the body:
+                // providers may keep the connection open after the last frame,
+                // and a turn that never returns looks exactly like a hang.
+                if matches!(event, ProviderEvent::Done { .. }) {
+                    finished = true;
+                }
                 // A closed channel means the session was cancelled; stop reading
                 // rather than finishing a response nobody will consume.
                 events
                     .send(event)
-                    .await
                     .map_err(|_| ProviderError::ReceiverDropped)?;
+            }
+            if finished {
+                return Ok(());
             }
         }
 

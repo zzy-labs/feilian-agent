@@ -11,7 +11,7 @@
 // Integration tests are separate crates, so the exemption must be declared here.
 #![allow(clippy::expect_used)]
 
-use feilian_prompts::{PromptContext, Variant, dump, reviewer, system};
+use feilian_prompts::{PromptContext, Variant, compaction, dump, reviewer, skill, system};
 
 fn context() -> PromptContext {
     PromptContext {
@@ -52,6 +52,24 @@ fn system_prompt_default_variant() {
 fn system_prompt_anthropic_variant() {
     let rendered = system(&context(), Variant::Anthropic).expect("render");
     check("system.anthropic.txt", &dump(&rendered));
+}
+
+#[test]
+fn compaction_prompt() {
+    let rendered = compaction(Variant::Default).expect("render");
+    check("compaction.default.txt", &dump(&rendered));
+}
+
+#[test]
+fn skill_prompt() {
+    let rendered = skill(
+        "deploy",
+        "Ship the service to staging",
+        "1. Run cargo build --release\n2. Copy the binary",
+        Variant::Default,
+    )
+    .expect("render");
+    check("skill.default.txt", &dump(&rendered));
 }
 
 #[test]

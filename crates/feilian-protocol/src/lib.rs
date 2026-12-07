@@ -158,6 +158,12 @@ pub enum ServerEvent {
     },
     /// The user stopped the turn before it finished.
     TurnCancelled,
+    /// Untrusted content contained instruction-like text. Informational: the
+    /// content still reached the model.
+    SuspectedInjection {
+        tool: String,
+        patterns: usize,
+    },
     /// A tool call needs a yes/no before it runs.
     ApprovalRequested {
         id: u64,
