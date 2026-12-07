@@ -289,7 +289,11 @@ commands rejected outright.
 
 | Stage | Contents | Acceptance |
 |---|---|---|
-| **M0** | Skeleton: workspace + config + protocol + store + provider(chat_completions) + core loop + exec(sandbox) + `feilian run` | On macOS and linux-box, "model runs `ls` and summarizes" works, and the sandbox is proven (write to `/etc` denied, network blocked) |
+| **M0** ✅ | Skeleton: workspace + config + protocol + store + provider(chat_completions) + core loop + exec(sandbox) + `feilian run` | On macOS and linux-box, "model runs `ls` and summarizes" works, and the sandbox is proven (write to `/etc` denied, network blocked) |
+M0 was verified on both platforms on 2026-12-07: a live tool call ran under
+Seatbelt on macOS and under bwrap on `linux-box`, and the sandbox tests (including the
+unsandboxed control) pass on both.
+
 | **M1** | TUI + session resume + approval + FTS search + event replay | Kill the TUI, reconnect; session and output resume from where they stopped |
 | **M2** | Skills + memory + system prompt assembly + compaction | After compaction, the agent still recalls early conclusions correctly |
 | **M3** | Daemon split + UDS RPC + multiple clients + subagents | Two clients watch one session without stepping on each other |
