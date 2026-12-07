@@ -14,9 +14,8 @@ name = "feilian"
 path = "src/main.rs"
 
 [dependencies]
-feilian-core.workspace = true
-feilian-provider.workspace = true
+feilian-gateway.workspace = true
 feilian-protocol.workspace = true
 feilian-store.workspace = true
-feilian-tools.workspace = true
+serde_json.workspace = true
 tokio.workspace = true

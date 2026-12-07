@@ -237,6 +237,33 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Append an event to the replay log and return its sequence number.
+    pub fn append_event(&self, session_id: &str, payload: &str) -> Result<i64> {
+        let conn = self.conn()?;
+        let next: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE session_id = ?1",
+            [session_id],
+            |row| row.get(0),
+        )?;
+        conn.execute(
+            "INSERT INTO events (session_id, seq, payload, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![session_id, next, payload, now_ms()],
+        )?;
+        Ok(next)
+    }
+
+    /// Events with `seq >= from_seq`, oldest first.
+    pub fn events_since(&self, session_id: &str, from_seq: i64) -> Result<Vec<(i64, String)>> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT seq, payload FROM events WHERE session_id = ?1 AND seq >= ?2 ORDER BY seq",
+        )?;
+        let rows = stmt.query_map(params![session_id, from_seq], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// Full-text search across message bodies.
     pub fn search(&self, query: &str, limit: u32) -> Result<Vec<SearchHit>> {
         let conn = self.conn()?;

@@ -1,21 +1,149 @@
 //! Wire contract shared by the daemon and its clients.
 //!
-//! Nothing behavioral lives here: DTOs, RPC method names, and event shapes only.
-//! This is the single source of truth that a future desktop client will consume,
-//! so every type here must be serializable and version-explicit.
+//! Framing is newline-delimited JSON over a Unix socket: one object per line,
+//! responses and pushed events share the same stream. That is enough for a
+//! local single-user daemon and keeps the protocol inspectable with `nc`.
+//!
+//! Nothing behavioral lives here. Every type is additive-only within
+//! `PROTOCOL_VERSION` (AGENTS.md).
+
+use serde::{Deserialize, Serialize};
 
 /// Protocol version negotiated during `initialize`.
 ///
 /// Bumped on any breaking change to request or event shapes. Clients refuse to
-/// talk to a daemon speaking a different major version instead of guessing.
+/// talk to a daemon speaking a different version instead of guessing.
 pub const PROTOCOL_VERSION: u32 = 1;
+
+/// A client request. Answered by exactly one [`Response`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "method", rename_all = "snake_case")]
+pub enum Request {
+    Initialize {
+        client: String,
+        protocol_version: u32,
+    },
+    SessionCreate {
+        title: String,
+        cwd: String,
+    },
+    SessionList,
+    SessionResume {
+        session_id: String,
+    },
+    /// Run one turn. Events stream back on the same connection while it runs.
+    TurnStart {
+        session_id: String,
+        prompt: String,
+    },
+    /// Replay persisted events from `from_seq` (inclusive).
+    SessionEvents {
+        session_id: String,
+        from_seq: i64,
+    },
+}
+
+/// The answer to a [`Request`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Response {
+    Initialized { protocol_version: u32 },
+    Session { session: SessionInfo },
+    Sessions { sessions: Vec<SessionInfo> },
+    TurnCompleted { outcome: TurnSummary },
+    Events { events: Vec<StoredEvent> },
+    Error { message: String },
+}
+
+/// A session as a client sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub id: String,
+    pub title: String,
+    pub cwd: String,
+    pub updated_at: i64,
+}
+
+/// Summary of a finished turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnSummary {
+    pub text: String,
+    pub steps: usize,
+    pub tools_run: usize,
+}
+
+/// A persisted event, as returned by replay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredEvent {
+    pub seq: i64,
+    /// One of [`ServerEvent`], serialized so older clients can ignore unknown
+    /// variants instead of failing the connection.
+    pub payload: ServerEvent,
+}
+
+/// Events the daemon pushes while a request is in flight.
+///
+/// `Unknown` exists for forward compatibility: a client built against an older
+/// protocol must be able to skip an event it does not understand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum ServerEvent {
+    TurnStarted {
+        session_id: String,
+    },
+    TextDelta {
+        text: String,
+    },
+    ToolStarted {
+        name: String,
+    },
+    ToolFinished {
+        name: String,
+        is_error: bool,
+    },
+    TurnCompleted {
+        text: String,
+        steps: usize,
+        tools_run: usize,
+    },
+    TurnFailed {
+        message: String,
+    },
+    #[serde(other)]
+    Unknown,
+}
 
 #[cfg(test)]
 mod tests {
-    use super::PROTOCOL_VERSION;
+    use super::*;
 
     #[test]
-    fn protocol_version_starts_at_one() {
-        assert_eq!(PROTOCOL_VERSION, 1);
+    fn requests_round_trip_through_json() {
+        let request = Request::TurnStart {
+            session_id: "s1".to_owned(),
+            prompt: "hi".to_owned(),
+        };
+        let encoded = serde_json::to_string(&request).expect("encode");
+        assert!(encoded.contains("\"method\":\"turn_start\""));
+        let decoded: Request = serde_json::from_str(&encoded).expect("decode");
+        assert_eq!(decoded, request);
+    }
+
+    #[test]
+    fn unknown_events_decode_to_unknown_instead_of_failing() {
+        let decoded: ServerEvent =
+            serde_json::from_str(r#"{"event":"some_future_event","x":1}"#).expect("decode");
+        assert_eq!(decoded, ServerEvent::Unknown);
+    }
+
+    #[test]
+    fn events_round_trip() {
+        let event = ServerEvent::ToolFinished {
+            name: "exec_command".to_owned(),
+            is_error: true,
+        };
+        let encoded = serde_json::to_string(&event).expect("encode");
+        let decoded: ServerEvent = serde_json::from_str(&encoded).expect("decode");
+        assert_eq!(decoded, event);
     }
 }

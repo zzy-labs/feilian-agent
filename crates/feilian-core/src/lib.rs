@@ -33,6 +33,16 @@ pub enum TurnError {
 
 pub type Result<T> = std::result::Result<T, TurnError>;
 
+/// Something that happened during a turn, reported as it happens.
+///
+/// The daemon turns these into wire events; the CLI prints them; tests ignore
+/// them. Nothing here is persisted directly - the daemon persists the wire form.
+pub enum TurnEvent<'a> {
+    TextDelta(&'a str),
+    ToolStarted(&'a str),
+    ToolFinished { name: &'a str, is_error: bool },
+}
+
 /// What a completed turn produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnOutcome {
@@ -77,6 +87,19 @@ impl<P: Provider> Agent<P> {
     }
 
     pub async fn run_turn(&self, session_id: &str, input: &str) -> Result<TurnOutcome> {
+        self.run_turn_with_events(session_id, input, |_| {}).await
+    }
+
+    /// Like [`Self::run_turn`], but reports progress to `on_event` as it happens.
+    pub async fn run_turn_with_events<F>(
+        &self,
+        session_id: &str,
+        input: &str,
+        mut on_event: F,
+    ) -> Result<TurnOutcome>
+    where
+        F: FnMut(TurnEvent<'_>),
+    {
         self.persist(
             session_id,
             &Message::User {
@@ -102,7 +125,7 @@ impl<P: Provider> Agent<P> {
                 max_tokens: None,
             };
 
-            let (text, calls) = self.collect(request).await?;
+            let (text, calls) = self.collect(request, &mut on_event).await?;
 
             let assistant = Message::Assistant {
                 content: (!text.is_empty()).then(|| text.clone()),
@@ -120,7 +143,12 @@ impl<P: Provider> Agent<P> {
             }
 
             for call in calls {
+                on_event(TurnEvent::ToolStarted(&call.name));
                 let output = self.run_tool(&call).await;
+                on_event(TurnEvent::ToolFinished {
+                    name: &call.name,
+                    is_error: output.is_error,
+                });
                 tools_run += 1;
                 let message = Message::Tool {
                     tool_call_id: call.id.clone(),
@@ -133,7 +161,14 @@ impl<P: Provider> Agent<P> {
     }
 
     /// Drive one model call, returning its text and any assembled tool calls.
-    async fn collect(&self, request: LlmRequest) -> Result<(String, Vec<ToolCall>)> {
+    async fn collect<F>(
+        &self,
+        request: LlmRequest,
+        on_event: &mut F,
+    ) -> Result<(String, Vec<ToolCall>)>
+    where
+        F: FnMut(TurnEvent<'_>),
+    {
         let (tx, mut rx) = mpsc::channel(64);
         self.provider.stream(request, tx).await?;
 
@@ -142,7 +177,10 @@ impl<P: Provider> Agent<P> {
 
         while let Some(event) = rx.recv().await {
             match event {
-                ProviderEvent::TextDelta(delta) => text.push_str(&delta),
+                ProviderEvent::TextDelta(delta) => {
+                    on_event(TurnEvent::TextDelta(&delta));
+                    text.push_str(&delta);
+                }
                 ProviderEvent::ToolCallDelta {
                     index,
                     id,

@@ -108,8 +108,12 @@ crash is recoverable.
 ### 5.3 Events and replay
 
 Every session keeps a monotonically increasing `seq`; events are stored in the `events` table.
-`session/events { from_seq }` replays from any point. This is what makes "multiple clients at once"
+`SessionEvents { from_seq }` replays from any point. This is what makes "multiple clients at once"
 and "resume after disconnect" work — and why a desktop client later needs no rework.
+
+Implemented in M1: the daemon publishes every event to the replay log **before** pushing it to the
+socket, so anything a client saw live can also be replayed. Writes are serialized by a single writer
+task per connection rather than a mutex held across `await`.
 
 ## 6. Tool layer
 
@@ -294,7 +298,7 @@ M0 was verified on both platforms on 2026-12-07: a live tool call ran under
 Seatbelt on macOS and under bwrap on `linux-box`, and the sandbox tests (including the
 unsandboxed control) pass on both.
 
-| **M1** | TUI + session resume + approval + FTS search + event replay | Kill the TUI, reconnect; session and output resume from where they stopped |
+| **M1** (in progress) | daemon split ✅ + event log ✅ + TUI + approval + FTS search | Kill the TUI, reconnect; session and output resume from where they stopped |
 | **M2** | Skills + memory + system prompt assembly + compaction | After compaction, the agent still recalls early conclusions correctly |
 | **M3** | Daemon split + UDS RPC + multiple clients + subagents | Two clients watch one session without stepping on each other |
 | **M4** | cron + IM (Telegram first) | An unattended scheduled task runs, and dangerous commands are rejected |
