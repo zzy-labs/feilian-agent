@@ -182,8 +182,25 @@ fn resolve_workspace(cwd: &std::path::Path) -> Result<PathBuf, ExecError> {
 /// passwords — stays out, because `env` is one command away from putting it in the
 /// transcript.
 const BASE_ENV: &[&str] = &[
-    "PATH", "HOME", "TMPDIR", "TMP", "TEMP", "SHELL", "USER", "LOGNAME", "LANG", "LC_ALL",
-    "LC_CTYPE", "TERM", "TZ", "PWD",
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "SHELL",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "TZ",
+    "PWD",
+    // The agent socket is not a secret: it signs a challenge and never hands out the
+    // private key. Without it a passphrase-protected key is unusable, because nothing
+    // can prompt for the passphrase inside a turn — ssh just fails with "permission
+    // denied (publickey)" and the reason looks like a server problem.
+    "SSH_AUTH_SOCK",
 ];
 
 /// A fully resolved command line: the sandbox launcher plus the target command.
