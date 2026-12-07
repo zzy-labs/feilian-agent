@@ -1,0 +1,333 @@
+//! OpenAI-compatible `chat_completions` wire.
+//!
+//! Covers DeepSeek, OpenRouter, Qwen, Kimi and GLM: same JSON, different
+//! `base_url` and model name. The decoder is incremental because HTTP chunks
+//! split SSE frames at arbitrary byte boundaries.
+
+use serde_json::json;
+
+use crate::types::{LlmRequest, Message, ProviderEvent};
+use crate::{Result, ToolCallAssembler};
+
+/// Serialize a request into the wire body.
+pub fn request_body(request: &LlmRequest) -> serde_json::Value {
+    let messages = request
+        .messages
+        .iter()
+        .map(message_to_wire)
+        .collect::<Vec<_>>();
+
+    let tools = request
+        .tools
+        .iter()
+        .map(|tool| {
+            json!({
+                "type": "function",
+                "function": {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.parameters,
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let mut body = json!({
+        "model": request.model,
+        "messages": messages,
+        "stream": true,
+        // Without this, usage is not reported on streamed responses.
+        "stream_options": { "include_usage": true },
+    });
+
+    if !tools.is_empty() {
+        body["tools"] = json!(tools);
+    }
+    if let Some(temperature) = request.temperature {
+        body["temperature"] = json!(temperature);
+    }
+    if let Some(max_tokens) = request.max_tokens {
+        body["max_tokens"] = json!(max_tokens);
+    }
+
+    body
+}
+
+fn message_to_wire(message: &Message) -> serde_json::Value {
+    match message {
+        Message::System { content } => json!({ "role": "system", "content": content }),
+        Message::User { content } => json!({ "role": "user", "content": content }),
+        Message::Assistant {
+            content,
+            tool_calls,
+        } => {
+            let mut value = json!({ "role": "assistant", "content": content });
+            if !tool_calls.is_empty() {
+                value["tool_calls"] = json!(
+                    tool_calls
+                        .iter()
+                        .map(|call| json!({
+                            "id": call.id,
+                            "type": "function",
+                            "function": { "name": call.name, "arguments": call.arguments },
+                        }))
+                        .collect::<Vec<_>>()
+                );
+            }
+            value
+        }
+        Message::Tool {
+            tool_call_id,
+            content,
+        } => json!({ "role": "tool", "tool_call_id": tool_call_id, "content": content }),
+    }
+}
+
+/// Incremental SSE decoder for a `chat_completions` stream.
+///
+/// Feed it raw bytes in whatever chunks they arrive; it returns the events those
+/// bytes completed and buffers the remainder.
+#[derive(Debug, Default)]
+pub struct ChatStreamDecoder {
+    buffer: String,
+    assembler: ToolCallAssembler,
+    finished: bool,
+}
+
+impl ChatStreamDecoder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderEvent>> {
+        self.buffer.push_str(&String::from_utf8_lossy(chunk));
+
+        let mut events = Vec::new();
+        while let Some(newline) = self.buffer.find('\n') {
+            let line = self.buffer[..newline].trim_end_matches('\r').to_owned();
+            self.buffer.drain(..=newline);
+            self.handle_line(&line, &mut events)?;
+        }
+        Ok(events)
+    }
+
+    /// Complete tool calls assembled from the deltas seen so far.
+    pub fn tool_calls(&self) -> Vec<crate::types::ToolCall> {
+        self.assembler.finish()
+    }
+
+    fn handle_line(&mut self, line: &str, events: &mut Vec<ProviderEvent>) -> Result<()> {
+        let Some(data) = line.strip_prefix("data:") else {
+            return Ok(()); // comments, event names, blank separators
+        };
+        let data = data.trim();
+        if data.is_empty() {
+            return Ok(());
+        }
+        if data == "[DONE]" {
+            if !self.finished {
+                self.finished = true;
+                events.push(ProviderEvent::Done {
+                    finish_reason: None,
+                });
+            }
+            return Ok(());
+        }
+
+        let value: serde_json::Value = serde_json::from_str(data)?;
+
+        if let Some(usage) = value.get("usage").filter(|usage| !usage.is_null()) {
+            events.push(ProviderEvent::Usage {
+                input_tokens: usage
+                    .get("prompt_tokens")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or_default() as u32,
+                output_tokens: usage
+                    .get("completion_tokens")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or_default() as u32,
+            });
+        }
+
+        let Some(choice) = value.get("choices").and_then(|choices| choices.get(0)) else {
+            return Ok(());
+        };
+        let delta = choice.get("delta").cloned().unwrap_or_default();
+
+        if let Some(reasoning) = delta
+            .get("reasoning_content")
+            .or_else(|| delta.get("reasoning"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|reasoning| !reasoning.is_empty())
+        {
+            events.push(ProviderEvent::ReasoningDelta(reasoning.to_owned()));
+        }
+
+        if let Some(content) = delta
+            .get("content")
+            .and_then(serde_json::Value::as_str)
+            .filter(|content| !content.is_empty())
+        {
+            events.push(ProviderEvent::TextDelta(content.to_owned()));
+        }
+
+        if let Some(calls) = delta.get("tool_calls").and_then(|v| v.as_array()) {
+            for call in calls {
+                let index = call
+                    .get("index")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or_default() as u32;
+                let id = call.get("id").and_then(serde_json::Value::as_str);
+                let function = call.get("function");
+                let name = function
+                    .and_then(|f| f.get("name"))
+                    .and_then(serde_json::Value::as_str);
+                let arguments = function
+                    .and_then(|f| f.get("arguments"))
+                    .and_then(serde_json::Value::as_str);
+
+                self.assembler.push(index, id, name, arguments);
+                events.push(ProviderEvent::ToolCallDelta {
+                    index,
+                    id: id.map(ToOwned::to_owned),
+                    name: name.map(ToOwned::to_owned),
+                    arguments: arguments.map(ToOwned::to_owned),
+                });
+            }
+        }
+
+        let already_finished = self.finished;
+        if let Some(reason) = choice
+            .get("finish_reason")
+            .and_then(serde_json::Value::as_str)
+            .filter(|_| !already_finished)
+        {
+            self.finished = true;
+            events.push(ProviderEvent::Done {
+                finish_reason: Some(reason.to_owned()),
+            });
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{Message, ToolDefinition};
+
+    fn request() -> LlmRequest {
+        LlmRequest {
+            model: "deepseek-chat".to_owned(),
+            messages: vec![
+                Message::System {
+                    content: "be brief".to_owned(),
+                },
+                Message::User {
+                    content: "list files".to_owned(),
+                },
+            ],
+            tools: vec![ToolDefinition {
+                name: "exec_command".to_owned(),
+                description: "run a command".to_owned(),
+                parameters: json!({ "type": "object" }),
+            }],
+            temperature: Some(0.0),
+            max_tokens: Some(1024),
+        }
+    }
+
+    #[test]
+    fn request_body_marks_the_stream_and_serializes_tools() {
+        let body = request_body(&request());
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["stream_options"]["include_usage"], true);
+        assert_eq!(body["tools"][0]["function"]["name"], "exec_command");
+        assert_eq!(body["messages"][0]["role"], "system");
+        assert_eq!(body["max_tokens"], 1024);
+    }
+
+    #[test]
+    fn decodes_text_deltas_and_finish_reason() {
+        let mut decoder = ChatStreamDecoder::new();
+        let chunk = b"data: {\"choices\":[{\"delta\":{\"content\":\"he\"}}]}\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"llo\"}}]}\n\
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\
+data: [DONE]\n";
+
+        let events = decoder.push(chunk).expect("decode");
+        let text: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                ProviderEvent::TextDelta(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(text, vec!["he", "llo"]);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, ProviderEvent::Done { finish_reason: Some(reason) } if reason == "stop"))
+        );
+    }
+
+    /// Frames split across chunk boundaries are the normal case over HTTP, and
+    /// the failure mode is silent data loss.
+    #[test]
+    fn reassembles_frames_split_across_chunks() {
+        let mut decoder = ChatStreamDecoder::new();
+        let first = b"data: {\"choices\":[{\"delta\":{\"content\":\"split\"}}]}\ndata: {\"choi";
+        let second = b"ces\":[{\"delta\":{\"content\":\" frame\"}}]}\n";
+
+        let mut events = decoder.push(first).expect("decode first");
+        events.extend(decoder.push(second).expect("decode second"));
+
+        let text: String = events
+            .iter()
+            .filter_map(|event| match event {
+                ProviderEvent::TextDelta(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, "split frame");
+    }
+
+    #[test]
+    fn assembles_streamed_tool_call_arguments() {
+        let mut decoder = ChatStreamDecoder::new();
+        let chunk = b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"exec_command\",\"arguments\":\"{\\\"command\\\":\"}}]}}]}\n\
+data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"ls\\\"}\"}}]}}]}\n";
+
+        decoder.push(chunk).expect("decode");
+
+        let calls = decoder.tool_calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id, "call_1");
+        assert_eq!(calls[0].name, "exec_command");
+        assert_eq!(calls[0].arguments, "{\"command\":\"ls\"}");
+    }
+
+    #[test]
+    fn reports_usage_when_present() {
+        let mut decoder = ChatStreamDecoder::new();
+        let chunk =
+            b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":34}}\n";
+
+        let events = decoder.push(chunk).expect("decode");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            ProviderEvent::Usage {
+                input_tokens: 12,
+                output_tokens: 34
+            }
+        )));
+    }
+
+    #[test]
+    fn malformed_json_is_an_error_not_a_silent_skip() {
+        let mut decoder = ChatStreamDecoder::new();
+        assert!(decoder.push(b"data: {not json}\n").is_err());
+    }
+}

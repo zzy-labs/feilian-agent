@@ -1,0 +1,132 @@
+//! LLM providers.
+//!
+//! One vendor-neutral request/event model in, one wire format per provider out.
+//! The first wire is `chat_completions` because it covers DeepSeek, OpenRouter,
+//! Qwen, Kimi and GLM with a single adapter; `responses` and Anthropic follow.
+//!
+//! Streaming is expressed as events pushed into a channel rather than a
+//! `Stream`. That keeps the crate free of a futures dependency, and the daemon
+//! forwards these events to clients anyway.
+
+pub mod chat_completions;
+mod types;
+
+mod transport;
+
+pub use transport::ChatCompletionsClient;
+pub use types::{LlmRequest, Message, ProviderEvent, ToolCall, ToolDefinition};
+
+use tokio::sync::mpsc;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProviderError {
+    #[error("provider returned HTTP {status}")]
+    Http { status: u16, body: String },
+    #[error("transport error")]
+    Transport(#[from] reqwest::Error),
+    #[error("failed to decode the response stream")]
+    Decode(#[source] std::io::Error),
+    #[error("provider sent malformed JSON")]
+    Json(#[from] serde_json::Error),
+    #[error("the caller dropped the event receiver")]
+    ReceiverDropped,
+}
+
+pub type Result<T> = std::result::Result<T, ProviderError>;
+
+/// Anything that can turn a request into a stream of events.
+///
+/// Implementations push every event into `events` and return when the stream is
+/// finished. Dropping the receiver is a normal cancellation path, not an error
+/// worth surfacing to the user.
+#[allow(async_fn_in_trait)] // single-process crate tree; no dyn dispatch needed
+pub trait Provider {
+    async fn stream(&self, request: LlmRequest, events: mpsc::Sender<ProviderEvent>) -> Result<()>;
+}
+
+/// Assemble the tool-call fragments a model streams into complete calls.
+///
+/// OpenAI-compatible APIs send `tool_calls` as a list keyed by `index`, with the
+/// id, name, and arguments spread across deltas. Getting this wrong produces
+/// calls that look correct in logs and fail at execution time, so it lives in
+/// its own type with tests.
+#[derive(Debug, Default)]
+pub struct ToolCallAssembler {
+    slots: Vec<PartialToolCall>,
+}
+
+#[derive(Debug, Default, Clone)]
+struct PartialToolCall {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+impl ToolCallAssembler {
+    pub fn push(
+        &mut self,
+        index: u32,
+        id: Option<&str>,
+        name: Option<&str>,
+        arguments: Option<&str>,
+    ) {
+        let slot = index as usize;
+        if self.slots.len() <= slot {
+            self.slots.resize(slot + 1, PartialToolCall::default());
+        }
+        let partial = &mut self.slots[slot];
+        if let Some(id) = id {
+            partial.id.push_str(id);
+        }
+        if let Some(name) = name {
+            partial.name.push_str(name);
+        }
+        if let Some(arguments) = arguments {
+            partial.arguments.push_str(arguments);
+        }
+    }
+
+    pub fn finish(&self) -> Vec<ToolCall> {
+        self.slots
+            .iter()
+            .filter(|slot| !slot.name.is_empty())
+            .map(|slot| ToolCall {
+                id: slot.id.clone(),
+                name: slot.name.clone(),
+                arguments: slot.arguments.clone(),
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assembles_fragmented_tool_calls() {
+        let mut assembler = ToolCallAssembler::default();
+        assembler.push(0, Some("call_1"), Some("exec_command"), None);
+        assembler.push(0, None, None, Some("{\"command\":"));
+        assembler.push(0, None, None, Some("\"ls\"}"));
+        assembler.push(
+            1,
+            Some("call_2"),
+            Some("read_file"),
+            Some("{\"path\":\"a\"}"),
+        );
+
+        let calls = assembler.finish();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].name, "exec_command");
+        assert_eq!(calls[0].arguments, "{\"command\":\"ls\"}");
+        assert_eq!(calls[1].arguments, "{\"path\":\"a\"}");
+    }
+
+    #[test]
+    fn ignores_slots_without_a_name() {
+        let mut assembler = ToolCallAssembler::default();
+        assembler.push(0, Some("call_1"), None, Some("{}"));
+        assert!(assembler.finish().is_empty());
+    }
+}

@@ -11,4 +11,4 @@ workspace = true
 
 [dependencies]
 thiserror.workspace = true
-tokio = { workspace = true, features = ["process"] }
+tokio.workspace = true
