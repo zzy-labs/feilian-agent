@@ -40,6 +40,13 @@ fix *args:
 check-linux:
     cargo clippy --target x86_64-unknown-linux-gnu --workspace --all-targets -- -D warnings
 
+# Sync to the Linux box and run the gate there. Anything under
+# `#[cfg(target_os = "linux")]` is invisible to the local macOS build, so lint
+# and test failures in it can only be found here. Run before pushing.
+verify-linux:
+    rsync -az --delete --exclude 'target/' --exclude '.git/' --exclude 'internal/' -e ssh ./ linux-box:~/code/feilian-agent/
+    ssh linux-box 'cd ~/code/feilian-agent && export PATH="$HOME/.cargo/bin:$PATH" && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace -j 2'
+
 # Tests (nextest preferred)
 test *args:
     cargo nextest run --no-fail-fast {{args}}

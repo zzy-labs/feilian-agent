@@ -294,6 +294,9 @@ mod tests {
         panic!("sandboxed child {pid} survived the cancelled turn");
     }
 
+    /// Only the macOS test uses this; gating the test without gating the helper
+    /// made it dead code on Linux, which is a hard error under `-D warnings`.
+    #[cfg(target_os = "macos")]
     /// A zombie is dead for our purposes: the process is gone, only its exit
     /// status waits to be reaped, and nothing we dropped could reap it.
     #[allow(clippy::disallowed_methods)] // checking liveness is the point
