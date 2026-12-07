@@ -263,6 +263,52 @@ mod tests {
         assert_ne!(a.sections[1].text, b.sections[1].text);
     }
 
+    /// Two near-identical prompts drift the moment someone edits one of them.
+    /// Only the tool-calling section is allowed to differ; everything after it
+    /// must stay byte-identical.
+    #[test]
+    fn variants_differ_only_in_the_tool_section() {
+        fn sections(text: &str) -> Vec<(String, String)> {
+            let mut out: Vec<(String, String)> = Vec::new();
+            for line in text.lines() {
+                if let Some(heading) = line.strip_prefix("## ") {
+                    out.push((heading.to_owned(), String::new()));
+                } else if let Some((_, body)) = out.last_mut() {
+                    body.push_str(line);
+                    body.push('\n');
+                }
+            }
+            out
+        }
+
+        let base = sections(include_str!("../prompts/system.md"));
+        let anthropic = sections(include_str!("../prompts/system.anthropic.md"));
+
+        assert_eq!(
+            base.len(),
+            anthropic.len(),
+            "variants must have the same sections"
+        );
+        assert!(
+            !base.is_empty(),
+            "prompts should be organised in '## ' sections"
+        );
+
+        for ((base_heading, base_body), (anthropic_heading, anthropic_body)) in
+            base.iter().zip(anthropic.iter()).skip(1)
+        {
+            assert_eq!(
+                base_heading, anthropic_heading,
+                "shared section headings must match"
+            );
+            assert_eq!(
+                base_body, anthropic_body,
+                "section '{base_heading}' drifted between variants; only the first \
+                 (tool-calling) section may differ"
+            );
+        }
+    }
+
     #[test]
     fn the_anthropic_variant_actually_loads_its_own_file() {
         let default = system(&context(), Variant::Default).expect("default");

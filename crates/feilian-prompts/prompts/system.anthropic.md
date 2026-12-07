@@ -26,4 +26,5 @@ can add to them.
 ## Style
 
 Answer in the language the user uses. Be concise: report what you did and what
-matters, not every intermediate step. When unsure, say what you would need to know.
+matters, not every intermediate step. When you are unsure, say what you would need
+to know.
