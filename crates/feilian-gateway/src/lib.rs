@@ -127,6 +127,35 @@ impl ApprovalRegistry {
     }
 }
 
+/// Who decides when the policy says "needs review".
+///
+/// Modelled on Claude Code's permission modes: the important one is `auto`,
+/// which replaces the human with a classifier rather than allowing everything.
+/// `dont_ask` exists for headless callers that must never block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalMode {
+    /// Ask a human; a timeout denies.
+    Default,
+    /// Classifier decides; an inconclusive verdict denies rather than waits.
+    Auto,
+    /// Never ask: anything the policy does not allow is refused.
+    DontAsk,
+    /// Allow everything the policy does not explicitly deny.
+    Bypass,
+}
+
+impl ApprovalMode {
+    /// `FEILIAN_APPROVAL_MODE=default|auto|dont_ask|bypass`.
+    pub fn from_env() -> Self {
+        match std::env::var("FEILIAN_APPROVAL_MODE").as_deref() {
+            Ok("auto") => Self::Auto,
+            Ok("dont_ask") | Ok("dont-ask") => Self::DontAsk,
+            Ok("bypass") => Self::Bypass,
+            _ => Self::Default,
+        }
+    }
+}
+
 /// Turns a tool call into an allow/deny by layering policy, a human, and
 /// (later) an optional reviewer. Everything ambiguous fails closed.
 struct ClientApprover {
@@ -137,6 +166,7 @@ struct ClientApprover {
     /// decision but never loosens one: `Deny` never reaches it, and an
     /// undecided verdict falls through to the human.
     judge: Option<Arc<dyn Judge>>,
+    mode: ApprovalMode,
 }
 
 impl Approver for ClientApprover {
@@ -146,30 +176,47 @@ impl Approver for ClientApprover {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ApprovalDecision> + Send + 'a>> {
         Box::pin(async move {
             match self.policy.evaluate(request.tool, request.arguments) {
-                Decision::Allow => ApprovalDecision::Allow,
-                Decision::Deny(reason) => ApprovalDecision::Deny(reason),
-                Decision::Review => {
-                    if let Some(judge) = &self.judge {
-                        match judge.judge(request.tool, request.arguments).await {
-                            Verdict::Allow => return ApprovalDecision::Allow,
-                            Verdict::Deny(reason) => return ApprovalDecision::Deny(reason),
-                            Verdict::Undecided => {}
-                        }
-                    }
+                // Policy decisions are final. No mode loosens them: a bypass that
+                // could overrule the denied-pattern list would make the list
+                // decorative.
+                Decision::Allow => return ApprovalDecision::Allow,
+                Decision::Deny(reason) => return ApprovalDecision::Deny(reason),
+                Decision::Review => {}
+            }
 
+            match self.mode {
+                ApprovalMode::Bypass => ApprovalDecision::Allow,
+                ApprovalMode::DontAsk => ApprovalDecision::Deny(
+                    "the approval policy requires review and this session never asks".to_owned(),
+                ),
+                // `auto` replaces the human with the classifier. There is nobody
+                // to escalate to, so an inconclusive verdict denies.
+                ApprovalMode::Auto => match &self.judge {
+                    Some(judge) => match judge.judge(request.tool, request.arguments).await {
+                        Verdict::Allow => ApprovalDecision::Allow,
+                        Verdict::Deny(reason) => ApprovalDecision::Deny(reason),
+                        Verdict::Undecided => ApprovalDecision::Deny(
+                            "the reviewer was inconclusive and this session does not ask"
+                                .to_owned(),
+                        ),
+                    },
+                    None => ApprovalDecision::Deny(
+                        "no reviewer configured and this session does not ask".to_owned(),
+                    ),
+                },
+                ApprovalMode::Default => {
                     let (id, receiver) = self.approvals.register();
-                    let preview = preview_of(request.tool, request.arguments);
                     write_json(
                         &self.writer,
                         &ServerEvent::ApprovalRequested {
                             id,
                             tool: request.tool.to_owned(),
-                            preview,
+                            preview: preview_of(request.tool, request.arguments),
                         },
                     );
 
-                    // No answer is not consent. A closed channel means the
-                    // client vanished, which is the unattended-session case.
+                    // No answer is not consent. A closed channel means the client
+                    // vanished, which is the unattended case in disguise.
                     match tokio::time::timeout(std::time::Duration::from_secs(120), receiver).await
                     {
                         Ok(Ok(true)) => ApprovalDecision::Allow,
@@ -511,6 +558,7 @@ impl Gateway {
             approvals: Arc::clone(&self.approvals),
             writer: writer.clone(),
             judge: self.judge.clone(),
+            mode: ApprovalMode::from_env(),
         }));
 
         let (tx, mut rx) = mpsc::unbounded_channel::<ServerEvent>();
