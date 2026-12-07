@@ -231,6 +231,116 @@ impl Client {
         }
     }
 
+    /// Queue steering guidance into the running turn for `session_id`.
+    pub async fn steer(&mut self, session_id: &str, prompt: &str) -> Result<()> {
+        match self
+            .call(Request::TurnSteer {
+                session_id: session_id.to_owned(),
+                prompt: prompt.to_owned(),
+            })
+            .await?
+        {
+            Response::Steered => Ok(()),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
+    /// Redirect the active turn for `session_id` immediately.
+    pub async fn redirect(&mut self, session_id: &str, prompt: &str) -> Result<()> {
+        match self
+            .call(Request::TurnRedirect {
+                session_id: session_id.to_owned(),
+                prompt: prompt.to_owned(),
+            })
+            .await?
+        {
+            Response::Redirected => Ok(()),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
+    /// Manually compact history for `session_id`.
+    pub async fn compact(&mut self, session_id: &str) -> Result<(usize, usize)> {
+        match self
+            .call(Request::SessionCompact {
+                session_id: session_id.to_owned(),
+            })
+            .await?
+        {
+            Response::Compacted {
+                before_messages,
+                after_messages,
+            } => Ok((before_messages, after_messages)),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
+    /// Switch the session approval mode (`default`, `auto`, `dont_ask`, `bypass`).
+    pub async fn set_mode(&mut self, session_id: &str, mode: &str) -> Result<String> {
+        match self
+            .call(Request::SessionModeSet {
+                session_id: session_id.to_owned(),
+                mode: mode.to_owned(),
+            })
+            .await?
+        {
+            Response::ModeUpdated { mode } => Ok(mode),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
+    /// Subscribe to live events on `session_id`, optionally replaying from `from_seq`.
+    pub async fn subscribe(
+        &mut self,
+        session_id: &str,
+        from_seq: Option<i64>,
+        events: mpsc::UnboundedSender<ServerEvent>,
+    ) -> Result<()> {
+        match self
+            .call(Request::SessionSubscribe {
+                session_id: session_id.to_owned(),
+                from_seq,
+            })
+            .await?
+        {
+            Response::Subscribed { .. } => {}
+            Response::Error { message } => return Err(ClientError::Daemon(message)),
+            other => {
+                return Err(ClientError::Daemon(format!(
+                    "unexpected response: {other:?}"
+                )));
+            }
+        }
+
+        loop {
+            let line = match self.read_line().await {
+                Ok(line) => line,
+                Err(ClientError::Closed) => return Ok(()),
+                Err(err) => return Err(err),
+            };
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let event: ServerEvent = serde_json::from_str(trimmed)?;
+            if events.send(event).is_err() {
+                return Ok(());
+            }
+        }
+    }
+
     async fn call(&mut self, request: Request) -> Result<Response> {
         self.send(request).await?;
         let line = self.read_line().await?;

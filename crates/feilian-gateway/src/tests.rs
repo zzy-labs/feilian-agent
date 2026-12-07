@@ -1,0 +1,298 @@
+use super::*;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+fn test_model() -> ModelConfig {
+    ModelConfig {
+        provider: "deepseek".to_owned(),
+        wire: WireKind::ChatCompletions,
+        base_url: "https://api.deepseek.com/v1".to_owned(),
+        api_key: "test-key".to_owned(),
+        model: "deepseek-flash".to_owned(),
+        context_window: 128_000,
+        approval_mode: ApprovalMode::Auto,
+        allow_rules: Vec::new(),
+        deny_rules: Vec::new(),
+        auto_review: false,
+        review_model: "deepseek-flash".to_owned(),
+        compact_trigger_messages: 40,
+        compact_trigger_percent: 50,
+        microcompact_keep_recent: 6,
+        max_steps: 100,
+        search_endpoint: None,
+        search_api_key: None,
+        home: None,
+        memory_budgets: feilian_memory::MemoryBudgets::default(),
+        hooks: HooksSection::default(),
+    }
+}
+
+#[tokio::test]
+async fn socket_is_bound_with_0600_permissions() {
+    let dir = std::env::temp_dir().join(format!("feilian-gw-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let socket = dir.join("feilian.sock");
+
+    let (_listener, expected_uid) = Gateway::bind(&socket).await.expect("bind");
+    let mode = std::fs::metadata(&socket)
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+    assert_eq!(std::fs::metadata(&socket).expect("uid").uid(), expected_uid);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gateway_handles_initialize_session_crud_and_errors_over_uds() {
+    let dir = std::env::temp_dir().join(format!("feilian-gw-rpc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let socket = dir.join("feilian.sock");
+
+    let store = Arc::new(Store::open(dir.join("state.db")).expect("store"));
+    let gateway = Arc::new(Gateway::new(Arc::clone(&store), test_model(), &dir));
+    let (listener, _) = Gateway::bind(&socket).await.expect("bind");
+    let gw_clone = Arc::clone(&gateway);
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        gw_clone.handle(stream).await.expect("handle");
+    });
+
+    let stream = UnixStream::connect(&socket).await.expect("connect");
+    let (read_half, mut write_half) = stream.into_split();
+    let mut reader = BufReader::new(read_half);
+
+    let rpc = |req: &Request| {
+        let mut line = serde_json::to_string(req).expect("encode");
+        line.push('\n');
+        line
+    };
+
+    write_half
+        .write_all(
+            rpc(&Request::Initialize {
+                client: "test".to_owned(),
+                protocol_version: PROTOCOL_VERSION,
+            })
+            .as_bytes(),
+        )
+        .await
+        .expect("write");
+    let mut resp = String::new();
+    reader.read_line(&mut resp).await.expect("read");
+    assert!(matches!(
+        serde_json::from_str::<Response>(resp.trim()).expect("decode"),
+        Response::Initialized {
+            protocol_version: PROTOCOL_VERSION
+        }
+    ));
+
+    let ws_a = dir.join("ws-a");
+    std::fs::create_dir_all(&ws_a).expect("mkdir ws");
+    write_half
+        .write_all(
+            rpc(&Request::SessionCreate {
+                title: "alpha".to_owned(),
+                cwd: ws_a.display().to_string(),
+                interactive: Some(false),
+            })
+            .as_bytes(),
+        )
+        .await
+        .expect("write");
+    resp.clear();
+    reader.read_line(&mut resp).await.expect("read");
+    let created = match serde_json::from_str::<Response>(resp.trim()).expect("decode") {
+        Response::Session { session } => session,
+        other => panic!("unexpected response: {other:?}"),
+    };
+    assert_eq!(created.cwd, ws_a.display().to_string());
+
+    write_half
+        .write_all(rpc(&Request::SessionList).as_bytes())
+        .await
+        .expect("write");
+    resp.clear();
+    reader.read_line(&mut resp).await.expect("read");
+    assert!(matches!(
+        serde_json::from_str::<Response>(resp.trim()).expect("decode"),
+        Response::Sessions { sessions } if sessions.len() == 1
+    ));
+
+    // Mode switch & idle turn steer/redirect rejections.
+    write_half
+        .write_all(
+            rpc(&Request::SessionModeSet {
+                session_id: created.id.clone(),
+                mode: "dont_ask".to_owned(),
+            })
+            .as_bytes(),
+        )
+        .await
+        .expect("write mode");
+    resp.clear();
+    reader.read_line(&mut resp).await.expect("read mode");
+    assert!(matches!(
+        serde_json::from_str::<Response>(resp.trim()).expect("decode"),
+        Response::ModeUpdated { mode } if mode == "dont_ask"
+    ));
+
+    write_half
+        .write_all(
+            rpc(&Request::TurnSteer {
+                session_id: created.id.clone(),
+                prompt: "hello".to_owned(),
+            })
+            .as_bytes(),
+        )
+        .await
+        .expect("write steer");
+    resp.clear();
+    reader.read_line(&mut resp).await.expect("read steer");
+    assert!(matches!(
+        serde_json::from_str::<Response>(resp.trim()).expect("decode"),
+        Response::Error { .. }
+    ));
+
+    drop(write_half);
+    server.await.expect("server");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn gateway_broadcasts_events_to_multiple_subscribers_and_replays_from_seq() {
+    let dir = std::env::temp_dir().join(format!("feilian-gw-bcast-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let socket = dir.join("feilian.sock");
+    let store = Arc::new(Store::open(dir.join("feilian.db")).expect("db"));
+    let session = store
+        .create_session(NewSession {
+            title: "bcast".to_owned(),
+            cwd: dir.display().to_string(),
+            provider: None,
+            model: None,
+            parent_id: None,
+        })
+        .expect("session");
+    let gateway = Arc::new(Gateway::new(Arc::clone(&store), test_model(), &dir));
+    let (listener, _) = Gateway::bind(&socket).await.expect("bind");
+    let gw_clone = Arc::clone(&gateway);
+    let server = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let gw = Arc::clone(&gw_clone);
+            tokio::spawn(async move {
+                let _ = gw.handle(stream).await;
+            });
+        }
+    });
+
+    // Pre-seed event seq 1 before subscribing.
+    gateway.publish(
+        &session.id,
+        &ServerEvent::TextDelta {
+            text: "historical".to_owned(),
+        },
+        None,
+    );
+
+    let stream_a = UnixStream::connect(&socket).await.expect("conn a");
+    let stream_b = UnixStream::connect(&socket).await.expect("conn b");
+    let (ra, mut wa) = stream_a.into_split();
+    let (rb, mut wb) = stream_b.into_split();
+    let mut reader_a = BufReader::new(ra);
+    let mut reader_b = BufReader::new(rb);
+
+    let sub = format!(
+        "{}\n",
+        serde_json::to_string(&Request::SessionSubscribe {
+            session_id: session.id.clone(),
+            from_seq: Some(1),
+        })
+        .expect("encode")
+    );
+    wa.write_all(sub.as_bytes()).await.expect("sub a");
+    wb.write_all(sub.as_bytes()).await.expect("sub b");
+
+    for reader in [&mut reader_a, &mut reader_b] {
+        let mut line = String::new();
+        reader.read_line(&mut line).await.expect("read ack");
+        assert!(matches!(
+            serde_json::from_str::<Response>(line.trim()).expect("ack"),
+            Response::Subscribed { last_seq: 1, .. }
+        ));
+        line.clear();
+        reader.read_line(&mut line).await.expect("read hist");
+        assert_eq!(
+            serde_json::from_str::<ServerEvent>(line.trim()).expect("hist"),
+            ServerEvent::TextDelta {
+                text: "historical".to_owned()
+            }
+        );
+    }
+
+    gateway.publish(
+        &session.id,
+        &ServerEvent::TextDelta {
+            text: "live-event".to_owned(),
+        },
+        None,
+    );
+
+    for reader in [&mut reader_a, &mut reader_b] {
+        let mut line = String::new();
+        reader.read_line(&mut line).await.expect("read live");
+        assert_eq!(
+            serde_json::from_str::<ServerEvent>(line.trim()).expect("live"),
+            ServerEvent::TextDelta {
+                text: "live-event".to_owned()
+            }
+        );
+    }
+
+    drop(wa);
+    drop(wb);
+    let _ = server.await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn read_only_subagent_approver_blocks_writes_and_unlisted_shell() {
+    use feilian_core::{ApprovalDecision, ApprovalRequest, Approver};
+
+    let approver = crate::subagent::ReadOnlySubagentApprover {
+        sandboxed: true,
+        policy: feilian_approval::Policy::new(),
+    };
+
+    assert_eq!(
+        approver
+            .review(ApprovalRequest {
+                tool: "read_file",
+                arguments: &serde_json::json!({ "file_path": "Cargo.toml" }),
+            })
+            .await,
+        ApprovalDecision::Allow
+    );
+    assert_eq!(
+        approver
+            .review(ApprovalRequest {
+                tool: "exec_command",
+                arguments: &serde_json::json!({ "command": "git log -n 5" }),
+            })
+            .await,
+        ApprovalDecision::Allow
+    );
+    assert!(matches!(
+        approver
+            .review(ApprovalRequest {
+                tool: "exec_command",
+                arguments: &serde_json::json!({ "command": "touch evil.txt" }),
+            })
+            .await,
+        ApprovalDecision::Deny(_)
+    ));
+}

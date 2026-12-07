@@ -8,12 +8,23 @@ use feilian_client::Client;
 use feilian_protocol::{ServerEvent, SessionInfo, StoredMessage, TurnSummary};
 use std::io::IsTerminal;
 
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Layout};
+use ratatui::DefaultTerminal;
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::text::{Line, Text};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
-use ratatui::{DefaultTerminal, Frame};
 use tokio::sync::mpsc;
+
+mod actions;
+mod commands;
+mod render;
+
+#[cfg(test)]
+mod tests;
+
+use actions::{
+    SessionUpdate, spawn_compact, spawn_list_sessions, spawn_new_session, spawn_redirect,
+    spawn_set_mode, spawn_steer, spawn_subscriber,
+};
+use commands::{SlashAction, help_text, parse_slash_command};
 
 /// A line in the transcript.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +68,12 @@ pub struct AppState {
     pub session_id: String,
     /// Last known session list, used by the switcher.
     pub sessions: Vec<SessionInfo>,
+    /// Current session approval mode badge (`auto` by default).
+    pub approval_mode: Option<String>,
+    /// Most recent turn token usage `(input, output, cache_read)`.
+    pub token_summary: Option<(u32, u32, u32)>,
+    /// Selected index when the interactive `/sessions` picker overlay is open.
+    pub session_picker: Option<usize>,
 }
 
 impl AppState {
@@ -184,13 +201,16 @@ pub async fn run() -> Result<()> {
     });
 
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<ServerEvent>();
+    let (ext_tx, mut ext_rx) = mpsc::unbounded_channel::<ServerEvent>();
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<DoneMessage>();
-
     let (session_tx, mut session_rx) = mpsc::unbounded_channel::<SessionUpdate>();
 
-    // `ratatui::init` panics with "Device not configured" when stdout is not a
-    // tty. A panic tells the user nothing; refuse with a sentence instead.
+    let mut watcher_task = Some(spawn_subscriber(session.id.clone(), ext_tx.clone()));
+
     if !std::io::stdout().is_terminal() {
+        if let Some(handle) = watcher_task.take() {
+            handle.abort();
+        }
         return Err(TuiError::NotATerminal);
     }
 
@@ -202,29 +222,26 @@ pub async fn run() -> Result<()> {
         &mut state,
         &mut key_rx,
         &mut event_rx,
+        &mut ext_rx,
         &mut done_rx,
         &mut client_slot,
         &event_tx,
+        &ext_tx,
         &done_tx,
         &mut session_rx,
         &session_tx,
+        &mut watcher_task,
     )
     .await;
 
+    if let Some(handle) = watcher_task.take() {
+        handle.abort();
+    }
     ratatui::restore();
     outcome
 }
 
 type DoneMessage = std::result::Result<(Client, TurnSummary), feilian_client::ClientError>;
-
-/// Results of session management work that runs off the UI thread.
-#[derive(Debug)]
-enum SessionUpdate {
-    Created(SessionInfo),
-    Listed(Vec<SessionInfo>),
-    /// Rebuilt transcript for a session the user just switched to.
-    History(Vec<Entry>),
-}
 
 /// Turn stored message bodies back into transcript entries.
 ///
@@ -275,196 +292,50 @@ async fn event_loop(
     state: &mut AppState,
     key_rx: &mut mpsc::UnboundedReceiver<Event>,
     event_rx: &mut mpsc::UnboundedReceiver<ServerEvent>,
+    ext_rx: &mut mpsc::UnboundedReceiver<ServerEvent>,
     done_rx: &mut mpsc::UnboundedReceiver<DoneMessage>,
     client_slot: &mut Option<Client>,
     event_tx: &mpsc::UnboundedSender<ServerEvent>,
+    ext_tx: &mpsc::UnboundedSender<ServerEvent>,
     done_tx: &mpsc::UnboundedSender<DoneMessage>,
     session_rx: &mut mpsc::UnboundedReceiver<SessionUpdate>,
     session_tx: &mpsc::UnboundedSender<SessionUpdate>,
+    watcher_task: &mut Option<tokio::task::JoinHandle<()>>,
 ) -> Result<()> {
     loop {
-        terminal.draw(|frame| draw(frame, state))?;
+        terminal.draw(|frame| render::draw(frame, state))?;
 
         tokio::select! {
             maybe_key = key_rx.recv() => {
                 let Some(Event::Key(key)) = maybe_key else { continue };
-                if key.kind != KeyEventKind::Press {
-                    continue;
-                }
-                match key.code {
-                    KeyCode::Esc => state.should_quit = true,
-                    KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        let updates = session_tx.clone();
-                        let cwd = std::env::current_dir()
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_default();
-                        tokio::spawn(async move {
-                            if let Ok(mut control) = Client::connect_default().await
-                                && let Ok(session) =
-                                    control.create_session("tui session".to_owned(), cwd, true).await
-                            {
-                                let _ = updates.send(SessionUpdate::Created(session));
-                            }
-                        });
-                    }
-                    KeyCode::Char('l') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        let updates = session_tx.clone();
-                        tokio::spawn(async move {
-                            if let Ok(mut control) = Client::connect_default().await
-                                && let Ok(sessions) = control.list_sessions().await
-                            {
-                                let _ = updates.send(SessionUpdate::Listed(sessions));
-                            }
-                        });
-                    }
-                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        if state.phase == Phase::Running {
-                            // Interrupt travels on its own connection: this one
-                            // is busy reading the turn's events.
-                            let session = state.session_id.clone();
-                            tokio::spawn(async move {
-                                if let Ok(mut control) = Client::connect_default().await {
-                                    let _ = control.interrupt(&session).await;
-                                }
-                            });
-                            state.push_status("interrupting…");
-                        } else {
-                            state.should_quit = true;
-                        }
-                    }
-                    KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        state.should_quit = true;
-                    }
-                    KeyCode::Char('y') | KeyCode::Char('Y') if state.pending_approval.is_some() => {
-                        if let Some(pending) = state.take_approval() {
-                            state.push_status(format!("approved {}", pending.tool));
-                            tokio::spawn(async move {
-                                if let Ok(mut control) = Client::connect_default().await {
-                                    let _ = control.respond_approval(pending.id, true).await;
-                                }
-                            });
-                        }
-                    }
-                    KeyCode::Char('n') | KeyCode::Char('N') if state.pending_approval.is_some() => {
-                        if let Some(pending) = state.take_approval() {
-                            state.push_status(format!("denied {}", pending.tool));
-                            tokio::spawn(async move {
-                                if let Ok(mut control) = Client::connect_default().await {
-                                    let _ = control.respond_approval(pending.id, false).await;
-                                }
-                            });
-                        }
-                    }
-                    KeyCode::Enter => {
-                        if state.phase == Phase::Idle
-                            && let Some(prompt) = state.take_submission()
-                            && let Some(mut client) = client_slot.take()
-                        {
-                            state.push_user(prompt.clone());
-                            state.phase = Phase::Running;
-
-                            let events = event_tx.clone();
-                            let done = done_tx.clone();
-                            let session_id = state.session_id.clone();
-                            tokio::spawn(async move {
-                                let result = client
-                                    .run_turn(&session_id, &prompt, events)
-                                    .await
-                                    .map(|summary| (client, summary));
-                                let _ = done.send(result);
-                            });
-                        }
-                    }
-                    KeyCode::PageUp => state.scroll = state.scroll.saturating_add(10),
-                    KeyCode::PageDown => state.scroll = state.scroll.saturating_sub(10),
-                    KeyCode::Up => state.scroll = state.scroll.saturating_add(1),
-                    KeyCode::Down => state.scroll = state.scroll.saturating_sub(1),
-                    KeyCode::Backspace => {
-                        state.input.pop();
-                    }
-                    KeyCode::Char(ch) => state.input.push(ch),
-                    _ => {}
+                if key.kind == KeyEventKind::Press {
+                    handle_key_event(state, key, client_slot, event_tx, done_tx, session_tx);
                 }
             }
-
             maybe_event = event_rx.recv() => {
-                let Some(event) = maybe_event else { continue };
-                apply_event(state, event);
-            }
-
-            maybe_update = session_rx.recv() => {
-                let Some(update) = maybe_update else { continue };
-                match update {
-                    SessionUpdate::Created(session) => {
-                        state.begin_session(session.id.clone(), format!("new session {}", session.id));
-                    }
-                    SessionUpdate::History(entries) => {
-                        // Keep the one-line "switched to …" note above the replay.
-                        let note = match state.entries.first() {
-                            Some(Entry::Status(text)) => Some(text.clone()),
-                            _ => None,
-                        };
-                        state.entries = entries;
-                        if let Some(text) = note {
-                            state.entries.insert(0, Entry::Status(text));
-                        }
-                    }
-                    SessionUpdate::Listed(sessions) => {
-                        let next = sessions
-                            .iter()
-                            .find(|session| session.id != state.session_id)
-                            .map(|session| (session.id.clone(), session.title.clone()));
-                        state.sessions = sessions;
-                        match next {
-                            Some((id, title)) => {
-                                state.begin_session(id.clone(), format!("switched to {title}"));
-                                let updates = session_tx.clone();
-                                tokio::spawn(async move {
-                                    if let Ok(mut control) = Client::connect_default().await
-                                        && let Ok(messages) = control.messages(&id).await
-                                    {
-                                        let _ = updates.send(SessionUpdate::History(
-                                            entries_from_messages(&messages),
-                                        ));
-                                    }
-                                });
-                            }
-                            None => state.push_status("no other session to switch to"),
-                        }
-                    }
+                if let Some(event) = maybe_event {
+                    apply_event(state, event);
                 }
             }
-
+            maybe_ext = ext_rx.recv() => {
+                if let Some(event) = maybe_ext && state.phase == Phase::Idle {
+                    apply_event(state, event);
+                }
+            }
+            maybe_update = session_rx.recv() => {
+                if let Some(update) = maybe_update {
+                    handle_session_update(state, update, watcher_task, ext_tx);
+                }
+            }
             maybe_done = done_rx.recv() => {
                 let Some(result) = maybe_done else { continue };
-
-                // The turn task sends every event before the completion message,
-                // but they travel on two channels with no ordering between them.
-                // Without this drain, a late batch of deltas lands after the step
-                // line and the reply is rendered in two pieces.
                 while let Ok(event) = event_rx.try_recv() {
                     apply_event(state, event);
                 }
-
-                match result {
-                    Ok((client, summary)) => {
-                        state.finish_streaming();
-                        state.push_status(format!(
-                            "{} step(s) · {} tool call(s)",
-                            summary.steps, summary.tools_run
-                        ));
-                        *client_slot = Some(client);
-                    }
-                    Err(feilian_client::ClientError::Interrupted) => {
-                        state.finish_streaming();
-                        state.push_status("cancelled");
-                    }
-                    Err(error) => state.push_error(error.to_string()),
-                }
-                state.phase = Phase::Idle;
+                while ext_rx.try_recv().is_ok() {}
+                handle_turn_done(state, result, client_slot);
                 continue;
             }
-
             _ = tokio::time::sleep(std::time::Duration::from_millis(120)) => {}
         }
 
@@ -474,15 +345,277 @@ async fn event_loop(
     }
 }
 
+fn handle_key_event(
+    state: &mut AppState,
+    key: KeyEvent,
+    client_slot: &mut Option<Client>,
+    event_tx: &mpsc::UnboundedSender<ServerEvent>,
+    done_tx: &mpsc::UnboundedSender<DoneMessage>,
+    session_tx: &mpsc::UnboundedSender<SessionUpdate>,
+) {
+    if let Some(selected) = state.session_picker {
+        handle_picker_key(state, selected, key.code, session_tx);
+        return;
+    }
+
+    match key.code {
+        KeyCode::Esc => state.should_quit = true,
+        KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            spawn_new_session(session_tx, None);
+        }
+        KeyCode::Char('l') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            spawn_list_sessions(session_tx);
+        }
+        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            if state.phase == Phase::Running {
+                let session = state.session_id.clone();
+                tokio::spawn(async move {
+                    if let Ok(mut control) = Client::connect_default().await {
+                        let _ = control.interrupt(&session).await;
+                    }
+                });
+                state.push_status("interrupting…");
+            } else {
+                state.should_quit = true;
+            }
+        }
+        KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            state.should_quit = true;
+        }
+        KeyCode::Char('y' | 'Y') if state.pending_approval.is_some() => {
+            answer_approval(state, true);
+        }
+        KeyCode::Char('n' | 'N') if state.pending_approval.is_some() => {
+            answer_approval(state, false);
+        }
+        KeyCode::Enter => submit_input(state, client_slot, event_tx, done_tx, session_tx),
+        KeyCode::PageUp => state.scroll = state.scroll.saturating_add(10),
+        KeyCode::PageDown => state.scroll = state.scroll.saturating_sub(10),
+        KeyCode::Up => state.scroll = state.scroll.saturating_add(1),
+        KeyCode::Down => state.scroll = state.scroll.saturating_sub(1),
+        KeyCode::Backspace => {
+            state.input.pop();
+        }
+        KeyCode::Char(ch) => state.input.push(ch),
+        _ => {}
+    }
+}
+
+fn handle_picker_key(
+    state: &mut AppState,
+    selected: usize,
+    code: KeyCode,
+    session_tx: &mpsc::UnboundedSender<SessionUpdate>,
+) {
+    match code {
+        KeyCode::Esc => state.session_picker = None,
+        KeyCode::Up => state.session_picker = Some(selected.saturating_sub(1)),
+        KeyCode::Down => {
+            let max = state.sessions.len().saturating_sub(1);
+            state.session_picker = Some((selected + 1).min(max));
+        }
+        KeyCode::Enter => {
+            let picked = state.sessions.get(selected).cloned();
+            state.session_picker = None;
+            if let Some(session) = picked {
+                let updates = session_tx.clone();
+                tokio::spawn(async move {
+                    if let Ok(mut control) = Client::connect_default().await {
+                        let entries = load_entries(&mut control, &session.id).await;
+                        let _ = updates.send(SessionUpdate::History {
+                            session_id: session.id,
+                            title: session.title,
+                            entries,
+                        });
+                    }
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+fn answer_approval(state: &mut AppState, approved: bool) {
+    if let Some(pending) = state.take_approval() {
+        let verb = if approved { "approved" } else { "denied" };
+        state.push_status(format!("{verb} {}", pending.tool));
+        tokio::spawn(async move {
+            if let Ok(mut control) = Client::connect_default().await {
+                let _ = control.respond_approval(pending.id, approved).await;
+            }
+        });
+    }
+}
+
+fn submit_input(
+    state: &mut AppState,
+    client_slot: &mut Option<Client>,
+    event_tx: &mpsc::UnboundedSender<ServerEvent>,
+    done_tx: &mpsc::UnboundedSender<DoneMessage>,
+    session_tx: &mpsc::UnboundedSender<SessionUpdate>,
+) {
+    let Some(prompt) = state.take_submission() else {
+        return;
+    };
+    if let Some(cmd) = parse_slash_command(&prompt) {
+        execute_slash_command(state, cmd, session_tx);
+        return;
+    }
+
+    if state.phase == Phase::Running {
+        // Clone first: the helpers take `&mut state`, which cannot coexist with a
+        // borrow of its own field.
+        let session = state.session_id.clone();
+        spawn_steer(&session, prompt, state, session_tx);
+        return;
+    }
+
+    if let Some(mut client) = client_slot.take() {
+        state.push_user(prompt.clone());
+        state.phase = Phase::Running;
+        let events = event_tx.clone();
+        let done = done_tx.clone();
+        let session_id = state.session_id.clone();
+        tokio::spawn(async move {
+            let result = client
+                .run_turn(&session_id, &prompt, events)
+                .await
+                .map(|summary| (client, summary));
+            let _ = done.send(result);
+        });
+    }
+}
+
+fn execute_slash_command(
+    state: &mut AppState,
+    cmd: SlashAction,
+    session_tx: &mpsc::UnboundedSender<SessionUpdate>,
+) {
+    match cmd {
+        SlashAction::Help => state.push_status(help_text()),
+        SlashAction::Skills => state.push_status(
+            "enabled skills are listed in prompts; ask the assistant or use `skills_list`",
+        ),
+        SlashAction::New { title } => spawn_new_session(session_tx, title),
+        SlashAction::Clear => spawn_new_session(session_tx, Some("cleared session".to_owned())),
+        SlashAction::Sessions => spawn_list_sessions(session_tx),
+        SlashAction::Compact => {
+            let session = state.session_id.clone();
+            spawn_compact(&session, state, session_tx)
+        }
+        SlashAction::Mode { mode: None } => {
+            let current = state.approval_mode.as_deref().unwrap_or("auto");
+            state.push_status(format!("current approval mode: {current}"));
+        }
+        SlashAction::Mode { mode: Some(mode) } => {
+            spawn_set_mode(&state.session_id, mode, session_tx)
+        }
+        SlashAction::Steer(msg) if msg.is_empty() => state.push_error("usage: /steer <message>"),
+        SlashAction::Steer(msg) => {
+            let session = state.session_id.clone();
+            spawn_steer(&session, msg, state, session_tx)
+        }
+        SlashAction::Redirect(msg) if msg.is_empty() => {
+            state.push_error("usage: /redirect <message>");
+        }
+        SlashAction::Redirect(msg) => {
+            let session = state.session_id.clone();
+            spawn_redirect(&session, msg, state, session_tx)
+        }
+        SlashAction::Unknown(name) => {
+            state.push_error(format!("unknown command /{name}; try /help"))
+        }
+    }
+}
+
+fn handle_session_update(
+    state: &mut AppState,
+    update: SessionUpdate,
+    watcher_task: &mut Option<tokio::task::JoinHandle<()>>,
+    ext_tx: &mpsc::UnboundedSender<ServerEvent>,
+) {
+    match update {
+        SessionUpdate::Created(session) => {
+            state.token_summary = None;
+            state.begin_session(session.id.clone(), format!("new session {}", session.id));
+            if let Some(prev) = watcher_task.replace(spawn_subscriber(session.id, ext_tx.clone())) {
+                prev.abort();
+            }
+        }
+        SessionUpdate::History {
+            session_id,
+            title,
+            entries,
+        } => {
+            state.token_summary = None;
+            state.begin_session(session_id.clone(), format!("switched to {title}"));
+            state.entries.extend(entries);
+            if let Some(prev) = watcher_task.replace(spawn_subscriber(session_id, ext_tx.clone())) {
+                prev.abort();
+            }
+        }
+        SessionUpdate::Listed(sessions) => {
+            state.sessions = sessions;
+            if state.sessions.is_empty() {
+                state.push_status("no sessions found");
+            } else {
+                let current_idx = state
+                    .sessions
+                    .iter()
+                    .position(|s| s.id == state.session_id)
+                    .unwrap_or(0);
+                state.session_picker = Some(current_idx);
+            }
+        }
+        SessionUpdate::Compacted {
+            before_messages,
+            after_messages,
+        } => state.push_status(format!(
+            "compacted {before_messages} -> {after_messages} messages"
+        )),
+        SessionUpdate::ModeUpdated(mode) => {
+            state.approval_mode = Some(mode.clone());
+            state.push_status(format!("approval mode set to {mode}"));
+        }
+        SessionUpdate::Error(err) => state.push_error(err),
+    }
+}
+
+fn handle_turn_done(state: &mut AppState, result: DoneMessage, client_slot: &mut Option<Client>) {
+    match result {
+        Ok((client, summary)) => {
+            state.finish_streaming();
+            if let (Some(i), Some(o), Some(c)) = (
+                summary.input_tokens,
+                summary.output_tokens,
+                summary.cache_read_tokens,
+            ) {
+                state.token_summary = Some((i, o, c));
+            }
+            state.push_status(format!(
+                "{} step(s) · {} tool call(s)",
+                summary.steps, summary.tools_run
+            ));
+            *client_slot = Some(client);
+        }
+        Err(feilian_client::ClientError::Interrupted) => {
+            state.finish_streaming();
+            state.push_status("cancelled");
+        }
+        Err(error) => state.push_error(error.to_string()),
+    }
+    state.phase = Phase::Idle;
+}
+
 /// Apply one server event to the transcript.
 fn apply_event(state: &mut AppState, event: ServerEvent) {
     match event {
+        ServerEvent::TurnStarted { .. } => state.phase = Phase::Running,
         ServerEvent::TextDelta { text } => state.push_delta(&text),
-        ServerEvent::ToolStarted { name } => state.push_status(format!("running {name}")),
-        ServerEvent::ToolFinished { name, is_error } => state.push_status(format!(
-            "{name} {}",
-            if is_error { "failed" } else { "finished" }
-        )),
+        ServerEvent::ToolStarted { name } => state.push_status(format!("running {name}…")),
+        ServerEvent::ToolFinished { name, is_error } => {
+            state.push_status(format!("{} {name}", if is_error { "✗" } else { "✓" }))
+        }
         ServerEvent::TurnFailed { message } => {
             state.push_error(message);
             state.phase = Phase::Idle;
@@ -493,178 +626,70 @@ fn apply_event(state: &mut AppState, event: ServerEvent) {
         ServerEvent::ApprovalRequested { id, tool, preview } => {
             state.request_approval(PendingApproval { id, tool, preview });
         }
+        ServerEvent::TurnSteered { prompt, .. } => {
+            state.push_status(format!("steered: {}", truncate_preview(&prompt)));
+        }
+        ServerEvent::TurnRedirected { prompt, .. } => {
+            state.finish_streaming();
+            state.push_status(format!("redirected: {}", truncate_preview(&prompt)));
+        }
+        ServerEvent::SessionCompacted {
+            before_messages,
+            after_messages,
+            ..
+        } => state.push_status(format!(
+            "compacted {before_messages} -> {after_messages} messages"
+        )),
+        ServerEvent::SubagentSpawned {
+            agent_type,
+            description,
+            child_session_id,
+            ..
+        } => state.push_status(format!(
+            "subagent [{agent_type}] {} ({})",
+            truncate_preview(&description),
+            short_id(&child_session_id)
+        )),
+        ServerEvent::SubagentFinished {
+            child_session_id,
+            summary,
+            is_error,
+            ..
+        } => state.push_status(format!(
+            "subagent {} {}: {}",
+            short_id(&child_session_id),
+            if is_error { "failed" } else { "done" },
+            truncate_preview(&summary)
+        )),
         ServerEvent::TurnCancelled => {
             state.finish_streaming();
             state.push_status("cancelled");
+            state.phase = Phase::Idle;
         }
-        ServerEvent::TurnStarted { .. }
-        | ServerEvent::TurnCompleted { .. }
-        | ServerEvent::Unknown => {}
+        ServerEvent::TurnCompleted {
+            input_tokens,
+            output_tokens,
+            cache_read_tokens,
+            ..
+        } => {
+            state.finish_streaming();
+            if let (Some(i), Some(o), Some(c)) = (input_tokens, output_tokens, cache_read_tokens) {
+                state.token_summary = Some((i, o, c));
+            }
+            state.phase = Phase::Idle;
+        }
+        ServerEvent::Unknown => {}
     }
 }
 
-fn short_id(session_id: &str) -> &str {
+pub(crate) fn short_id(session_id: &str) -> &str {
     session_id.get(..8).unwrap_or(session_id)
 }
 
-fn truncate_preview(preview: &str) -> String {
+pub(crate) fn truncate_preview(preview: &str) -> String {
     let single_line = preview.replace('\n', " ");
     match single_line.char_indices().nth(80) {
         Some((cut, _)) => format!("{}…", &single_line[..cut]),
         None => single_line,
-    }
-}
-
-fn draw(frame: &mut Frame, state: &AppState) {
-    // The prompt box grows with its content. A fixed three-line box hid everything
-    // past the third line, wrapped or not.
-    let input_width = usize::from(frame.area().width.saturating_sub(2)).max(1);
-    let input_lines: usize = state
-        .input
-        .lines()
-        .map(|line| (line.chars().count() / input_width) + 1)
-        .sum::<usize>()
-        .max(1);
-    let input_height = u16::try_from(input_lines.min(10) + 2).unwrap_or(12);
-
-    let areas = Layout::vertical([
-        Constraint::Min(3),
-        Constraint::Length(input_height),
-        Constraint::Length(1),
-    ])
-    .split(frame.area());
-
-    let text = state.transcript();
-    let inner_width = usize::from(areas[0].width.saturating_sub(2)).max(1);
-    let inner_height = usize::from(areas[0].height.saturating_sub(2)).max(1);
-
-    // Count wrapped lines so the view can stick to the bottom. Without this the
-    // newest output is rendered off-screen and the user cannot see what the agent
-    // said.
-    let total_lines: usize = text
-        .lines
-        .iter()
-        .map(|line| {
-            let width = line.width().max(1);
-            (width.div_ceil(inner_width)).max(1)
-        })
-        .sum();
-    let max_offset = total_lines.saturating_sub(inner_height);
-    let offset = max_offset.saturating_sub(usize::from(state.scroll));
-
-    let transcript = Paragraph::new(text)
-        .block(Block::default().borders(Borders::ALL).title("feilian"))
-        .wrap(Wrap { trim: false })
-        .scroll((offset.min(u16::MAX as usize) as u16, 0));
-    frame.render_widget(transcript, areas[0]);
-
-    let input = Paragraph::new(state.input.as_str())
-        .block(Block::default().borders(Borders::ALL).title("prompt"))
-        // A long prompt used to run past the edge with no way to read it back.
-        .wrap(Wrap { trim: false });
-    frame.render_widget(input, areas[1]);
-
-    let hint = if let Some(pending) = &state.pending_approval {
-        format!(
-            "approve {}?  y / n    ({})",
-            pending.tool,
-            truncate_preview(&pending.preview)
-        )
-    } else {
-        match state.phase {
-            Phase::Idle => format!(
-                "enter: send   ctrl-n: new   ctrl-l: switch   pgup/pgdn: scroll   esc: quit   [{}]",
-                short_id(&state.session_id)
-            ),
-            Phase::Running => "working…   ctrl-c: interrupt   esc: quit".to_owned(),
-        }
-    };
-    frame.render_widget(Paragraph::new(hint), areas[2]);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stored_messages_rebuild_a_transcript() {
-        let messages = vec![
-            StoredMessage {
-                seq: 1,
-                role: "user".to_owned(),
-                content: r#"{"role":"user","content":"hello"}"#.to_owned(),
-            },
-            StoredMessage {
-                seq: 2,
-                role: "assistant".to_owned(),
-                content: r#"{"role":"assistant","content":"hi there"}"#.to_owned(),
-            },
-            StoredMessage {
-                seq: 3,
-                role: "tool".to_owned(),
-                content: r#"{"role":"tool","tool_call_id":"x","content":"exit_code: 0"}"#
-                    .to_owned(),
-            },
-        ];
-
-        let entries = entries_from_messages(&messages);
-        assert_eq!(entries[0], Entry::User("hello".to_owned()));
-        assert_eq!(entries[1], Entry::Assistant("hi there".to_owned()));
-        assert!(matches!(entries[2], Entry::Status(ref text) if text.contains("exit_code")));
-    }
-
-    #[test]
-    fn assistant_messages_without_text_are_skipped() {
-        let messages = vec![StoredMessage {
-            seq: 1,
-            role: "assistant".to_owned(),
-            content: r#"{"role":"assistant","tool_calls":[{"id":"a","name":"exec_command","arguments":"{}"}]}"#
-                .to_owned(),
-        }];
-        assert!(entries_from_messages(&messages).is_empty());
-    }
-
-    #[test]
-    fn streaming_text_moves_into_the_transcript_when_finished() {
-        let mut state = AppState::default();
-        state.push_user("hi");
-        state.push_delta("wor");
-        state.push_delta("ld");
-        assert_eq!(state.streaming, "world");
-
-        state.finish_streaming();
-        assert!(state.streaming.is_empty());
-        assert_eq!(state.entries[1], Entry::Assistant("world".to_owned()));
-    }
-
-    #[test]
-    fn blank_submission_is_ignored() {
-        let mut state = AppState {
-            input: "   ".to_owned(),
-            ..AppState::default()
-        };
-        assert_eq!(state.take_submission(), None);
-        assert_eq!(state.entries.len(), 0);
-    }
-
-    #[test]
-    fn submission_is_trimmed_and_clears_the_input() {
-        let mut state = AppState {
-            input: "  run ls  ".to_owned(),
-            ..AppState::default()
-        };
-        assert_eq!(state.take_submission(), Some("run ls".to_owned()));
-        assert!(state.input.is_empty());
-    }
-
-    #[test]
-    fn errors_finish_any_partially_streamed_text() {
-        let mut state = AppState::default();
-        state.push_delta("partial");
-        state.push_error("boom");
-
-        assert!(state.streaming.is_empty());
-        assert_eq!(state.entries[0], Entry::Assistant("partial".to_owned()));
-        assert_eq!(state.entries[1], Entry::Error("boom".to_owned()));
     }
 }

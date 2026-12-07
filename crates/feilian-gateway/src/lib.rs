@@ -12,17 +12,23 @@ use std::collections::HashMap;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use feilian_config::{CliOverrides, ResolvedConfig, WireKind};
-use feilian_protocol::{PROTOCOL_VERSION, Request, Response, SessionInfo};
+use feilian_config::{CliOverrides, HooksSection, ResolvedConfig, WireKind};
+use feilian_core::TurnControl;
+use feilian_protocol::{PROTOCOL_VERSION, Request, Response, ServerEvent, SessionInfo};
 use feilian_store::{NewSession, Store, StoreError};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::mpsc;
 
 mod approver;
 mod reviewer;
+mod subagent;
 mod turn;
+
+#[cfg(test)]
+mod tests;
 
 pub use approver::{ApprovalMode, ApprovalRegistry};
 pub use reviewer::{Judge, LlmJudge, Verdict};
@@ -61,6 +67,9 @@ pub struct ModelConfig {
     pub max_steps: usize,
     pub search_endpoint: Option<String>,
     pub search_api_key: Option<String>,
+    pub home: Option<PathBuf>,
+    pub memory_budgets: feilian_memory::MemoryBudgets,
+    pub hooks: HooksSection,
 }
 
 impl From<ResolvedConfig> for ModelConfig {
@@ -83,6 +92,19 @@ impl From<ResolvedConfig> for ModelConfig {
             max_steps: cfg.max_steps,
             search_endpoint: cfg.search_endpoint,
             search_api_key: cfg.search_api_key,
+            home: Some(cfg.home),
+            memory_budgets: feilian_memory::MemoryBudgets {
+                memory_chars: cfg
+                    .memory_chars
+                    .unwrap_or(feilian_memory::DEFAULT_MEMORY_CHAR_LIMIT),
+                user_chars: cfg
+                    .user_chars
+                    .unwrap_or(feilian_memory::DEFAULT_USER_CHAR_LIMIT),
+                max_lines: cfg
+                    .memory_max_lines
+                    .unwrap_or(feilian_memory::MAX_ENTRYPOINT_LINES),
+            },
+            hooks: cfg.hooks,
         }
     }
 }
@@ -103,13 +125,19 @@ impl ModelConfig {
     }
 }
 
+#[derive(Default)]
+struct BroadcastHub {
+    watchers: HashMap<String, Vec<(u64, mpsc::UnboundedSender<String>)>>,
+}
+
 pub struct Gateway {
     pub(crate) store: Arc<Store>,
     pub(crate) model: ModelConfig,
     pub(crate) workspace: PathBuf,
-    /// In-flight turns, keyed by session. The notify handle is how a second
-    /// connection stops one; its presence also rejects a concurrent turn.
-    running: std::sync::Mutex<HashMap<String, Arc<Notify>>>,
+    next_conn_id: AtomicU64,
+    hub: std::sync::Mutex<BroadcastHub>,
+    /// In-flight turns, keyed by session. Controls interrupt, steer, and redirect.
+    running: std::sync::Mutex<HashMap<String, Arc<TurnControl>>>,
     pub(crate) approvals: Arc<ApprovalRegistry>,
     /// `None` disables automated review and sends every ambiguous call to a human.
     pub(crate) judge: Option<Arc<dyn Judge>>,
@@ -130,6 +158,8 @@ impl Gateway {
             store,
             model,
             workspace: workspace.into(),
+            next_conn_id: AtomicU64::new(1),
+            hub: std::sync::Mutex::new(BroadcastHub::default()),
             running: std::sync::Mutex::new(HashMap::new()),
             approvals: Arc::new(ApprovalRegistry::default()),
             judge,
@@ -181,7 +211,8 @@ impl Gateway {
         }
     }
 
-    async fn handle(&self, stream: UnixStream) -> Result<()> {
+    async fn handle(self: &Arc<Self>, stream: UnixStream) -> Result<()> {
+        let conn_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
         let (read_half, write_half) = stream.into_split();
         let mut lines = BufReader::new(read_half).lines();
 
@@ -218,13 +249,40 @@ impl Gateway {
                 }
             };
 
-            self.dispatch(request, &writer).await?;
+            self.dispatch(conn_id, request, &writer).await?;
         }
+        self.unsubscribe_conn(conn_id);
         Ok(())
     }
 
     async fn dispatch(
+        self: &Arc<Self>,
+        conn_id: u64,
+        request: Request,
+        writer: &mpsc::UnboundedSender<String>,
+    ) -> Result<()> {
+        match request {
+            Request::Initialize { .. }
+            | Request::SessionCreate { .. }
+            | Request::SessionList
+            | Request::SessionResume { .. }
+            | Request::SessionMessages { .. }
+            | Request::SessionEvents { .. }
+            | Request::SessionSubscribe { .. }
+            | Request::SessionModeSet { .. } => self.dispatch_session(conn_id, request, writer),
+            Request::SessionCompact { session_id } => {
+                self.compact_session(conn_id, &session_id, writer).await
+            }
+            other => {
+                self.dispatch_turn_control(conn_id, other, writer);
+                Ok(())
+            }
+        }
+    }
+
+    fn dispatch_session(
         &self,
+        conn_id: u64,
         request: Request,
         writer: &mpsc::UnboundedSender<String>,
     ) -> Result<()> {
@@ -251,62 +309,29 @@ impl Gateway {
                     },
                 );
             }
-
             Request::SessionCreate {
                 title,
                 cwd,
                 interactive,
-            } => {
-                let mode = self.model.approval_mode;
-                let session = self.store.create_session(NewSession {
-                    title,
-                    cwd,
-                    provider: Some(self.model.base_url.clone()),
-                    model: Some(self.model.model.clone()),
-                    parent_id: None,
-                })?;
-                if let Ok(mut modes) = self.session_modes.lock() {
-                    modes.insert(session.id.clone(), mode);
-                }
-                if let Ok(mut sessions) = self.interactive_sessions.lock() {
-                    if interactive.unwrap_or(true) {
-                        sessions.insert(session.id.clone());
-                    } else {
-                        sessions.remove(&session.id);
-                    }
-                }
-                write_json(
-                    writer,
-                    &Response::Session {
-                        session: to_info(&session),
-                    },
-                );
-            }
-
+            } => self.create_session_rpc(title, cwd, interactive, writer)?,
             Request::SessionList => {
                 let sessions = self.store.list_sessions(50)?.iter().map(to_info).collect();
                 write_json(writer, &Response::Sessions { sessions });
             }
-
             Request::SessionResume { session_id } => match self.store.session(&session_id)? {
-                Some(session) => {
-                    write_json(
-                        writer,
-                        &Response::Session {
-                            session: to_info(&session),
-                        },
-                    );
-                }
-                None => {
-                    write_json(
-                        writer,
-                        &Response::Error {
-                            message: format!("no such session: {session_id}"),
-                        },
-                    );
-                }
+                Some(session) => write_json(
+                    writer,
+                    &Response::Session {
+                        session: to_info(&session),
+                    },
+                ),
+                None => write_json(
+                    writer,
+                    &Response::Error {
+                        message: format!("no such session: {session_id}"),
+                    },
+                ),
             },
-
             Request::SessionMessages { session_id } => {
                 let messages = self
                     .store
@@ -320,7 +345,6 @@ impl Gateway {
                     .collect();
                 write_json(writer, &Response::Messages { messages });
             }
-
             Request::SessionEvents {
                 session_id,
                 from_seq,
@@ -337,14 +361,77 @@ impl Gateway {
                     .collect();
                 write_json(writer, &Response::Events { events });
             }
-
-            Request::TurnStart { session_id, prompt } => {
-                self.run_turn(&session_id, &prompt, writer).await?
+            Request::SessionSubscribe {
+                session_id,
+                from_seq,
+            } => {
+                self.subscribe_conn(conn_id, &session_id, from_seq, writer)?;
             }
+            Request::SessionModeSet { session_id, mode } => {
+                self.set_session_mode(&session_id, &mode, writer)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
 
+    fn create_session_rpc(
+        &self,
+        title: String,
+        cwd: String,
+        interactive: Option<bool>,
+        writer: &mpsc::UnboundedSender<String>,
+    ) -> Result<()> {
+        let mode = self.model.approval_mode;
+        let session = self.store.create_session(NewSession {
+            title,
+            cwd,
+            provider: Some(self.model.base_url.clone()),
+            model: Some(self.model.model.clone()),
+            parent_id: None,
+        })?;
+        if let Ok(mut modes) = self.session_modes.lock() {
+            modes.insert(session.id.clone(), mode);
+        }
+        if let Ok(mut sessions) = self.interactive_sessions.lock() {
+            if interactive.unwrap_or(true) {
+                sessions.insert(session.id.clone());
+            } else {
+                sessions.remove(&session.id);
+            }
+        }
+        write_json(
+            writer,
+            &Response::Session {
+                session: to_info(&session),
+            },
+        );
+        Ok(())
+    }
+
+    fn dispatch_turn_control(
+        self: &Arc<Self>,
+        conn_id: u64,
+        request: Request,
+        writer: &mpsc::UnboundedSender<String>,
+    ) {
+        match request {
+            Request::TurnStart { session_id, prompt } => {
+                let gw = Arc::clone(self);
+                let w = writer.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = gw.run_turn(Some(conn_id), &session_id, &prompt, &w).await {
+                        write_json(
+                            &w,
+                            &Response::Error {
+                                message: error.to_string(),
+                            },
+                        );
+                    }
+                });
+            }
             Request::ApprovalRespond { id, approved } => {
-                let recorded = self.approvals.resolve(id, approved);
-                if recorded {
+                if self.approvals.resolve(id, approved) {
                     write_json(writer, &Response::ApprovalRecorded);
                 } else {
                     write_json(
@@ -355,7 +442,6 @@ impl Gateway {
                     );
                 }
             }
-
             Request::TurnInterrupt { session_id } => {
                 if self.interrupt(&session_id) {
                     write_json(writer, &Response::Interrupted);
@@ -368,21 +454,240 @@ impl Gateway {
                     );
                 }
             }
+            Request::TurnSteer { session_id, prompt } => {
+                if prompt.trim().is_empty() {
+                    write_json(
+                        writer,
+                        &Response::Error {
+                            message: "steer prompt cannot be empty".to_owned(),
+                        },
+                    );
+                } else if self.steer(&session_id, &prompt) {
+                    write_json(writer, &Response::Steered);
+                } else {
+                    write_json(
+                        writer,
+                        &Response::Error {
+                            message: format!("no turn in flight for session {session_id}"),
+                        },
+                    );
+                }
+            }
+            Request::TurnRedirect { session_id, prompt } => {
+                if prompt.trim().is_empty() {
+                    write_json(
+                        writer,
+                        &Response::Error {
+                            message: "redirect prompt cannot be empty".to_owned(),
+                        },
+                    );
+                } else if self.redirect(&session_id, &prompt) {
+                    write_json(writer, &Response::Redirected);
+                } else {
+                    write_json(
+                        writer,
+                        &Response::Error {
+                            message: format!("no turn in flight for session {session_id}"),
+                        },
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Persist then push to the originating client and all session subscribers.
+    pub(crate) fn publish(
+        &self,
+        session_id: &str,
+        event: &ServerEvent,
+        origin: Option<(u64, &mpsc::UnboundedSender<String>)>,
+    ) {
+        let payload = serde_json::to_string(event).unwrap_or_else(|_| "{}".to_owned());
+        let Ok(mut hub) = self.hub.lock() else {
+            return;
+        };
+        if let Err(error) = self.store.append_event(session_id, &payload) {
+            eprintln!("failed to persist event for {session_id}: {error}");
+        }
+        if let Some((_, tx)) = origin {
+            let _ = tx.send(payload.clone());
+        }
+        if let Some(list) = hub.watchers.get_mut(session_id) {
+            let origin_id = origin.map(|(id, _)| id);
+            list.retain(|(wid, wtx)| {
+                if Some(*wid) == origin_id {
+                    return !wtx.is_closed();
+                }
+                wtx.send(payload.clone()).is_ok()
+            });
+        }
+    }
+
+    fn subscribe_conn(
+        &self,
+        conn_id: u64,
+        session_id: &str,
+        from_seq: Option<i64>,
+        writer: &mpsc::UnboundedSender<String>,
+    ) -> Result<()> {
+        if self.store.session(session_id)?.is_none() {
+            write_json(
+                writer,
+                &Response::Error {
+                    message: format!("no such session: {session_id}"),
+                },
+            );
+            return Ok(());
+        }
+        let Ok(mut hub) = self.hub.lock() else {
+            return Ok(());
+        };
+        for list in hub.watchers.values_mut() {
+            list.retain(|(wid, _)| *wid != conn_id);
+        }
+        let events = self.store.events_since(session_id, from_seq.unwrap_or(1))?;
+        let last_seq = events.last().map(|(seq, _)| *seq).unwrap_or(0);
+        write_json(
+            writer,
+            &Response::Subscribed {
+                session_id: session_id.to_owned(),
+                last_seq,
+            },
+        );
+        for (_, payload) in events {
+            let _ = writer.send(payload);
+        }
+        hub.watchers
+            .entry(session_id.to_owned())
+            .or_default()
+            .push((conn_id, writer.clone()));
+        Ok(())
+    }
+
+    fn unsubscribe_conn(&self, conn_id: u64) {
+        if let Ok(mut hub) = self.hub.lock() {
+            for list in hub.watchers.values_mut() {
+                list.retain(|(wid, wtx)| *wid != conn_id && !wtx.is_closed());
+            }
+        }
+    }
+
+    async fn compact_session(
+        self: &Arc<Self>,
+        conn_id: u64,
+        session_id: &str,
+        writer: &mpsc::UnboundedSender<String>,
+    ) -> Result<()> {
+        let busy = self
+            .running
+            .lock()
+            .map(|r| r.contains_key(session_id))
+            .unwrap_or(false);
+        if busy {
+            write_json(
+                writer,
+                &Response::Error {
+                    message: "cannot compact while a turn is running on this session".to_owned(),
+                },
+            );
+            return Ok(());
+        }
+        let workspace = self.session_workspace(session_id)?;
+        let control = Arc::new(TurnControl::new());
+        let agent = self.build_session_agent(
+            session_id,
+            &workspace,
+            writer,
+            control,
+            Some((conn_id, writer.clone())),
+        );
+        match agent.force_compact(session_id).await {
+            Ok((_, before_messages, after_messages)) => {
+                if let Ok(mut tokens) = self.session_tokens.lock() {
+                    tokens.remove(session_id);
+                }
+                let evt = ServerEvent::SessionCompacted {
+                    session_id: session_id.to_owned(),
+                    before_messages,
+                    after_messages,
+                };
+                self.publish(session_id, &evt, Some((conn_id, writer)));
+                write_json(
+                    writer,
+                    &Response::Compacted {
+                        before_messages,
+                        after_messages,
+                    },
+                );
+            }
+            Err(error) => {
+                write_json(
+                    writer,
+                    &Response::Error {
+                        message: format!("compaction failed: {error}"),
+                    },
+                );
+            }
         }
         Ok(())
     }
 
-    /// Register a turn, returning its cancel handle. `None` means the session
+    fn set_session_mode(
+        &self,
+        session_id: &str,
+        mode: &str,
+        writer: &mpsc::UnboundedSender<String>,
+    ) -> Result<()> {
+        let Some(parsed) = ApprovalMode::parse(mode) else {
+            write_json(
+                writer,
+                &Response::Error {
+                    message: format!(
+                        "unknown approval mode `{mode}`; expected default, auto, dont_ask, or bypass"
+                    ),
+                },
+            );
+            return Ok(());
+        };
+        if self.store.session(session_id)?.is_none() {
+            write_json(
+                writer,
+                &Response::Error {
+                    message: format!("no such session: {session_id}"),
+                },
+            );
+            return Ok(());
+        }
+        if let Ok(mut modes) = self.session_modes.lock() {
+            modes.insert(session_id.to_owned(), parsed);
+        }
+        let normalized = match parsed {
+            ApprovalMode::Default => "default",
+            ApprovalMode::Auto => "auto",
+            ApprovalMode::DontAsk => "dont_ask",
+            ApprovalMode::Bypass => "bypass",
+        };
+        write_json(
+            writer,
+            &Response::ModeUpdated {
+                mode: normalized.to_owned(),
+            },
+        );
+        Ok(())
+    }
+
+    /// Register a turn, returning its control handle. `None` means the session
     /// already has one in flight.
-    pub(crate) fn mark_running(&self, session_id: &str) -> Option<Arc<Notify>> {
+    pub(crate) fn mark_running(&self, session_id: &str) -> Option<Arc<TurnControl>> {
         match self.running.lock() {
             Ok(mut running) => {
                 if running.contains_key(session_id) {
                     return None;
                 }
-                let notify = Arc::new(Notify::new());
-                running.insert(session_id.to_owned(), Arc::clone(&notify));
-                Some(notify)
+                let control = Arc::new(TurnControl::new());
+                running.insert(session_id.to_owned(), Arc::clone(&control));
+                Some(control)
             }
             Err(_) => None,
         }
@@ -394,16 +699,46 @@ impl Gateway {
         }
     }
 
-    /// Wake the turn on `session_id`, if any.
+    /// Stop the active turn on `session_id`, if any.
     fn interrupt(&self, session_id: &str) -> bool {
-        let notify = self
+        let control = self
             .running
             .lock()
             .ok()
             .and_then(|running| running.get(session_id).cloned());
-        match notify {
-            Some(notify) => {
-                notify.notify_waiters();
+        match control {
+            Some(control) => {
+                control.interrupt();
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn steer(&self, session_id: &str, prompt: &str) -> bool {
+        let control = self
+            .running
+            .lock()
+            .ok()
+            .and_then(|running| running.get(session_id).cloned());
+        match control {
+            Some(control) => {
+                control.steer(prompt);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn redirect(&self, session_id: &str, prompt: &str) -> bool {
+        let control = self
+            .running
+            .lock()
+            .ok()
+            .and_then(|running| running.get(session_id).cloned());
+        match control {
+            Some(control) => {
+                control.redirect(prompt);
                 true
             }
             None => false,
@@ -427,134 +762,5 @@ fn to_info(session: &feilian_store::Session) -> SessionInfo {
         title: session.title.clone(),
         cwd: session.cwd.clone(),
         updated_at: session.updated_at,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn socket_is_bound_with_0600_permissions() {
-        let dir = std::env::temp_dir().join(format!("feilian-gw-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let socket = dir.join("feilian.sock");
-
-        let (_listener, expected_uid) = Gateway::bind(&socket).await.expect("bind");
-        let mode = std::fs::metadata(&socket)
-            .expect("metadata")
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o600);
-        assert_eq!(std::fs::metadata(&socket).expect("uid").uid(), expected_uid);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn gateway_handles_initialize_session_crud_and_errors_over_uds() {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-
-        let dir = std::env::temp_dir().join(format!("feilian-gw-rpc-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("mkdir");
-        let socket = dir.join("feilian.sock");
-
-        let store = Arc::new(Store::open(dir.join("state.db")).expect("store"));
-        let model = ModelConfig {
-            provider: "deepseek".to_owned(),
-            wire: WireKind::ChatCompletions,
-            base_url: "https://api.deepseek.com/v1".to_owned(),
-            api_key: "test-key".to_owned(),
-            model: "deepseek-flash".to_owned(),
-            context_window: 128_000,
-            approval_mode: ApprovalMode::Auto,
-            allow_rules: Vec::new(),
-            deny_rules: Vec::new(),
-            auto_review: false,
-            review_model: "deepseek-flash".to_owned(),
-            compact_trigger_messages: 40,
-            compact_trigger_percent: 50,
-            microcompact_keep_recent: 6,
-            max_steps: 100,
-            search_endpoint: None,
-            search_api_key: None,
-        };
-
-        let gateway = Arc::new(Gateway::new(Arc::clone(&store), model, &dir));
-        let (listener, _) = Gateway::bind(&socket).await.expect("bind");
-        let gw_clone = Arc::clone(&gateway);
-        let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("accept");
-            gw_clone.handle(stream).await.expect("handle");
-        });
-
-        let stream = UnixStream::connect(&socket).await.expect("connect");
-        let (read_half, mut write_half) = stream.into_split();
-        let mut reader = BufReader::new(read_half);
-
-        let rpc = |req: &Request| {
-            let mut line = serde_json::to_string(req).expect("encode");
-            line.push('\n');
-            line
-        };
-
-        // Initialize
-        write_half
-            .write_all(
-                rpc(&Request::Initialize {
-                    client: "test".to_owned(),
-                    protocol_version: PROTOCOL_VERSION,
-                })
-                .as_bytes(),
-            )
-            .await
-            .expect("write");
-        let mut resp = String::new();
-        reader.read_line(&mut resp).await.expect("read");
-        assert!(matches!(
-            serde_json::from_str::<Response>(resp.trim()).expect("decode"),
-            Response::Initialized {
-                protocol_version: PROTOCOL_VERSION
-            }
-        ));
-
-        // SessionCreate + SessionList + SessionResume
-        let ws_a = dir.join("ws-a");
-        std::fs::create_dir_all(&ws_a).expect("mkdir ws");
-        write_half
-            .write_all(
-                rpc(&Request::SessionCreate {
-                    title: "alpha".to_owned(),
-                    cwd: ws_a.display().to_string(),
-                    interactive: Some(false),
-                })
-                .as_bytes(),
-            )
-            .await
-            .expect("write");
-        resp.clear();
-        reader.read_line(&mut resp).await.expect("read");
-        let created = match serde_json::from_str::<Response>(resp.trim()).expect("decode") {
-            Response::Session { session } => session,
-            other => panic!("unexpected response: {other:?}"),
-        };
-        assert_eq!(created.cwd, ws_a.display().to_string());
-
-        write_half
-            .write_all(rpc(&Request::SessionList).as_bytes())
-            .await
-            .expect("write");
-        resp.clear();
-        reader.read_line(&mut resp).await.expect("read");
-        assert!(matches!(
-            serde_json::from_str::<Response>(resp.trim()).expect("decode"),
-            Response::Sessions { sessions } if sessions.len() == 1
-        ));
-
-        drop(write_half);
-        server.await.expect("server");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -63,6 +63,31 @@ pub enum Request {
     TurnInterrupt {
         session_id: String,
     },
+    /// Subscribe to live events for `session_id`, optionally replaying from `from_seq`.
+    SessionSubscribe {
+        session_id: String,
+        #[serde(default)]
+        from_seq: Option<i64>,
+    },
+    /// Queue user guidance onto an active turn so it injects after the current tool batch.
+    TurnSteer {
+        session_id: String,
+        prompt: String,
+    },
+    /// Redirect an active turn immediately by cancelling the in-flight model call.
+    TurnRedirect {
+        session_id: String,
+        prompt: String,
+    },
+    /// Manually compact conversation history for a session.
+    SessionCompact {
+        session_id: String,
+    },
+    /// Switch approval mode for a session (`default`, `auto`, `dont_ask`, `bypass`).
+    SessionModeSet {
+        session_id: String,
+        mode: String,
+    },
 }
 
 /// The answer to a [`Request`].
@@ -90,6 +115,19 @@ pub enum Response {
     ApprovalRecorded,
     Messages {
         messages: Vec<StoredMessage>,
+    },
+    Subscribed {
+        session_id: String,
+        last_seq: i64,
+    },
+    Steered,
+    Redirected,
+    Compacted {
+        before_messages: usize,
+        after_messages: usize,
+    },
+    ModeUpdated {
+        mode: String,
     },
     Error {
         message: String,
@@ -186,6 +224,31 @@ pub enum ServerEvent {
         tool: String,
         preview: String,
     },
+    TurnSteered {
+        session_id: String,
+        prompt: String,
+    },
+    TurnRedirected {
+        session_id: String,
+        prompt: String,
+    },
+    SessionCompacted {
+        session_id: String,
+        before_messages: usize,
+        after_messages: usize,
+    },
+    SubagentSpawned {
+        session_id: String,
+        child_session_id: String,
+        agent_type: String,
+        description: String,
+    },
+    SubagentFinished {
+        session_id: String,
+        child_session_id: String,
+        summary: String,
+        is_error: bool,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -222,5 +285,15 @@ mod tests {
         let encoded = serde_json::to_string(&event).expect("encode");
         let decoded: ServerEvent = serde_json::from_str(&encoded).expect("decode");
         assert_eq!(decoded, event);
+
+        let sub = ServerEvent::SubagentSpawned {
+            session_id: "s1".to_owned(),
+            child_session_id: "s2".to_owned(),
+            agent_type: "Explore".to_owned(),
+            description: "scan crate".to_owned(),
+        };
+        let enc_sub = serde_json::to_string(&sub).expect("encode");
+        let dec_sub: ServerEvent = serde_json::from_str(&enc_sub).expect("decode");
+        assert_eq!(dec_sub, sub);
     }
 }

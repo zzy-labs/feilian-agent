@@ -14,6 +14,7 @@ feilian-approval.workspace = true
 feilian-config.workspace = true
 feilian-core.workspace = true
 feilian-exec.workspace = true
+feilian-memory.workspace = true
 feilian-protocol.workspace = true
 feilian-prompts.workspace = true
 feilian-skills.workspace = true
