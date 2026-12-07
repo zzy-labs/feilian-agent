@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 
 use feilian_provider::ToolDefinition;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 mod exec_command;
 
@@ -144,25 +144,10 @@ pub(crate) fn required_str<'a>(tool: &str, arguments: &'a Value, field: &str) ->
         })
 }
 
-/// Convenience for building a JSON Schema object with string properties.
-pub(crate) fn object_schema(properties: &[(&str, &str)], required: &[&str]) -> Value {
-    let mut props = serde_json::Map::new();
-    for (name, description) in properties {
-        props.insert(
-            (*name).to_owned(),
-            json!({ "type": "string", "description": description }),
-        );
-    }
-    json!({
-        "type": "object",
-        "properties": props,
-        "required": required,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn builtin_registry_exposes_exec_command() {

@@ -25,6 +25,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::time::Duration;
 
 use tokio::process::Command;
 
@@ -42,6 +43,9 @@ pub struct ExecRequest {
     pub cwd: PathBuf,
     /// Extra environment variables layered over the inherited environment.
     pub env: HashMap<String, String>,
+    /// Hard deadline. A command that exceeds it is killed, not waited on:
+    /// an agent that blocks forever on one call has lost the session.
+    pub timeout: Duration,
 }
 
 /// Result of a sandboxed command.
@@ -64,6 +68,8 @@ pub enum ExecError {
     NoSandbox,
     #[error("failed to run the sandboxed process")]
     Io(#[from] std::io::Error),
+    #[error("command timed out after {0:?} and was killed")]
+    Timeout(Duration),
 }
 
 /// A fully resolved command line: the sandbox launcher plus the target command.
@@ -89,7 +95,13 @@ pub async fn run_sandboxed(request: ExecRequest) -> Result<ExecOutput, ExecError
         // the failure mode an interrupt is supposed to prevent.
         .kill_on_drop(true);
 
-    let output = command.output().await?;
+    // The timeout drops the future on expiry, which (with kill_on_drop) kills
+    // the sandboxed child. Without this a hung command would hold the turn open
+    // forever.
+    let output = match tokio::time::timeout(request.timeout, command.output()).await {
+        Ok(result) => result?,
+        Err(_) => return Err(ExecError::Timeout(request.timeout)),
+    };
 
     Ok(ExecOutput {
         status: output.status.code().unwrap_or(-1),
@@ -144,6 +156,7 @@ mod tests {
             args: vec!["sandboxed".to_owned()],
             cwd: workspace.path().to_path_buf(),
             env: HashMap::new(),
+            timeout: Duration::from_secs(30),
         })
         .await
         .expect("echo should run");
@@ -160,6 +173,7 @@ mod tests {
             args: vec!["-c".to_owned(), "echo allowed > inside.txt".to_owned()],
             cwd: workspace.path().to_path_buf(),
             env: HashMap::new(),
+            timeout: Duration::from_secs(30),
         })
         .await
         .expect("shell should run");
@@ -189,6 +203,7 @@ mod tests {
             ],
             cwd: workspace.path().to_path_buf(),
             env: HashMap::new(),
+            timeout: Duration::from_secs(30),
         })
         .await;
 
@@ -252,6 +267,7 @@ mod tests {
             ],
             cwd: workspace.path().to_path_buf(),
             env: HashMap::new(),
+            timeout: Duration::from_secs(30),
         }));
 
         // Poll until the child has announced itself, then cancel.
@@ -291,6 +307,27 @@ mod tests {
         let stat = String::from_utf8_lossy(&output.stdout);
         let stat = stat.trim();
         !stat.is_empty() && !stat.starts_with('Z')
+    }
+
+    #[tokio::test]
+    async fn a_command_that_overruns_its_deadline_is_killed() {
+        let workspace = workspace();
+        let started = std::time::Instant::now();
+
+        let result = run_sandboxed(ExecRequest {
+            program: "/bin/sh".to_owned(),
+            args: vec!["-c".to_owned(), "sleep 20".to_owned()],
+            cwd: workspace.path().to_path_buf(),
+            env: HashMap::new(),
+            timeout: Duration::from_millis(300),
+        })
+        .await;
+
+        assert!(matches!(result, Err(ExecError::Timeout(_))));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "the deadline must be enforced, not merely reported"
+        );
     }
 
     fn probe_path() -> PathBuf {

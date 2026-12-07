@@ -4,15 +4,21 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 
+use std::time::Duration;
+
 use feilian_exec::{ExecError, ExecOutput, ExecRequest, run_sandboxed};
 use feilian_provider::ToolDefinition;
 use serde_json::Value;
 
-use crate::{Tool, ToolContext, ToolOutput, object_schema, required_str};
+use crate::{Tool, ToolContext, ToolOutput, required_str};
 
 /// Output beyond this is truncated before it reaches the model. A runaway
 /// command should cost a bounded number of tokens, not the whole context.
 const MAX_CAPTURE_CHARS: usize = 20_000;
+
+/// Long enough for a real build, short enough that a hung command cannot hold a
+/// turn open indefinitely.
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub struct ExecCommand;
 
@@ -23,7 +29,22 @@ impl Tool for ExecCommand {
             description: "Run a shell command. The command runs sandboxed: \
                           network access is disabled and writes are limited to the workspace."
                 .to_owned(),
-            parameters: object_schema(&[("command", "Shell command to execute")], &["command"]),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "description": "Shell command to execute"
+                    },
+                    "timeout_ms": {
+                        "type": "integer",
+                        "description": "Optional deadline in milliseconds (default 120000, max 600000)",
+                        "minimum": 100,
+                        "maximum": 600000
+                    }
+                },
+                "required": ["command"]
+            }),
         }
     }
 
@@ -38,11 +59,18 @@ impl Tool for ExecCommand {
                 Err(error) => return ToolOutput::error(error.to_string()),
             };
 
+            let timeout = arguments
+                .get("timeout_ms")
+                .and_then(serde_json::Value::as_u64)
+                .map(|ms| Duration::from_millis(ms.clamp(100, 600_000)))
+                .unwrap_or(DEFAULT_TIMEOUT);
+
             let request = ExecRequest {
                 program: "/bin/sh".to_owned(),
                 args: vec!["-c".to_owned(), command],
                 cwd: ctx.workspace.clone(),
                 env: HashMap::new(),
+                timeout,
             };
 
             match run_sandboxed(request).await {
@@ -50,6 +78,12 @@ impl Tool for ExecCommand {
                 // A sandbox that cannot be built fails the tool call loudly
                 // instead of running the command unsandboxed.
                 Err(error @ ExecError::NoSandbox) => ToolOutput::error(error.to_string()),
+                // A timeout is a result the model can act on: narrow the command
+                // or raise the deadline. It must not look like a hang.
+                Err(error @ ExecError::Timeout(_)) => ToolOutput::error(error.to_string())
+                    .with_notice(
+                        "the command was killed at its deadline; narrow it or raise timeout_ms",
+                    ),
                 Err(error) => ToolOutput::error(format!("failed to run command: {error}")),
             }
         })
