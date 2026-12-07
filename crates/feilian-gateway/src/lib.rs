@@ -305,6 +305,10 @@ pub struct Gateway {
     session_modes: std::sync::Mutex<HashMap<String, ApprovalMode>>,
     /// Sessions whose client can answer an approval prompt.
     interactive_sessions: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Working directory per session, which is also its sandbox root. Using the
+    /// daemon's own cwd made every session unable to write anywhere the user
+    /// actually cared about.
+    session_workspaces: std::sync::Mutex<HashMap<String, PathBuf>>,
 }
 
 impl Gateway {
@@ -319,6 +323,7 @@ impl Gateway {
             judge,
             session_modes: std::sync::Mutex::new(HashMap::new()),
             interactive_sessions: std::sync::Mutex::new(std::collections::HashSet::new()),
+            session_workspaces: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -428,6 +433,9 @@ impl Gateway {
                     model: Some(self.model.model.clone()),
                     parent_id: None,
                 })?;
+                if let Ok(mut workspaces) = self.session_workspaces.lock() {
+                    workspaces.insert(session.id.clone(), PathBuf::from(&session.cwd));
+                }
                 if let Ok(mut modes) = self.session_modes.lock() {
                     modes.insert(session.id.clone(), mode);
                 }
@@ -566,6 +574,14 @@ impl Gateway {
         writer: &mpsc::UnboundedSender<String>,
         cancel: Arc<Notify>,
     ) -> Result<()> {
+        // The session decides where it works; the daemon's own cwd is only a
+        // fallback for sessions that never set one.
+        let workspace = self
+            .session_workspaces
+            .lock()
+            .ok()
+            .and_then(|workspaces| workspaces.get(session_id).cloned())
+            .unwrap_or_else(|| self.workspace.clone());
         let provider = std::env::var("FEILIAN_PROVIDER").unwrap_or_else(|_| "deepseek".to_owned());
         let variant = feilian_prompts::Variant::for_provider(&provider);
         let prompt_context = feilian_prompts::PromptContext {
@@ -578,7 +594,7 @@ impl Gateway {
                         .map(|name| name.to_string_lossy().into_owned())
                 })
                 .unwrap_or_else(|| "sh".to_owned()),
-            workspace: self.workspace.display().to_string(),
+            workspace: workspace.display().to_string(),
             model: self.model.model.clone(),
         };
         // Session-specific sections are appended after the static ones: the
@@ -604,7 +620,7 @@ impl Gateway {
             ChatCompletionsClient::new(&self.model.base_url, &self.model.api_key),
             ToolRegistry::with_builtins(),
             Arc::clone(&self.store),
-            self.workspace.clone(),
+            workspace.clone(),
             self.model.model.clone(),
         )
         .with_compact_threshold(compact_after)
