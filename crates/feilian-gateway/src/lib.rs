@@ -163,12 +163,11 @@ impl ApprovalMode {
     /// Inferring this from the client beats making every headless caller pass a
     /// flag: forgetting the flag would otherwise mean a turn that silently waits
     /// for a human who is not there.
-    pub fn for_session(interactive: bool) -> Self {
-        Self::from_env().unwrap_or(if interactive {
-            Self::Default
-        } else {
-            Self::Auto
-        })
+    pub fn for_session() -> Self {
+        // Auto by default: the classifier handles most calls, and a session with a
+        // human attached falls back to asking instead of denying. `default`
+        // remains available explicitly for "always ask".
+        Self::from_env().unwrap_or(Self::Auto)
     }
 }
 
@@ -183,6 +182,8 @@ struct ClientApprover {
     /// undecided verdict falls through to the human.
     judge: Option<Arc<dyn Judge>>,
     mode: ApprovalMode,
+    /// Whether a human is reachable for a fallback question.
+    interactive: bool,
 }
 
 impl Approver for ClientApprover {
@@ -205,46 +206,48 @@ impl Approver for ClientApprover {
                 ApprovalMode::DontAsk => ApprovalDecision::Deny(
                     "the approval policy requires review and this session never asks".to_owned(),
                 ),
-                // `auto` replaces the human with the classifier. There is nobody
-                // to escalate to, so an inconclusive verdict denies.
-                ApprovalMode::Auto => match &self.judge {
-                    Some(judge) => match judge.judge(request.tool, request.arguments).await {
+                // `auto` runs the classifier first; an inconclusive verdict asks
+                // a human when one is attached, and denies when none is.
+                ApprovalMode::Auto => {
+                    let verdict = match &self.judge {
+                        Some(judge) => judge.judge(request.tool, request.arguments).await,
+                        None => Verdict::Undecided,
+                    };
+                    match verdict {
                         Verdict::Allow => ApprovalDecision::Allow,
                         Verdict::Deny(reason) => ApprovalDecision::Deny(reason),
+                        Verdict::Undecided if self.interactive => self.ask_human(&request).await,
                         Verdict::Undecided => ApprovalDecision::Deny(
                             "the reviewer was inconclusive and this session does not ask"
                                 .to_owned(),
                         ),
-                    },
-                    None => ApprovalDecision::Deny(
-                        "no reviewer configured and this session does not ask".to_owned(),
-                    ),
-                },
-                ApprovalMode::Default => {
-                    let (id, receiver) = self.approvals.register();
-                    write_json(
-                        &self.writer,
-                        &ServerEvent::ApprovalRequested {
-                            id,
-                            tool: request.tool.to_owned(),
-                            preview: preview_of(request.tool, request.arguments),
-                        },
-                    );
-
-                    // No answer is not consent. A closed channel means the client
-                    // vanished, which is the unattended case in disguise.
-                    match tokio::time::timeout(std::time::Duration::from_secs(120), receiver).await
-                    {
-                        Ok(Ok(true)) => ApprovalDecision::Allow,
-                        Ok(Ok(false)) => ApprovalDecision::Deny("the user declined".to_owned()),
-                        Ok(Err(_)) => ApprovalDecision::Deny("the client disconnected".to_owned()),
-                        Err(_) => ApprovalDecision::Deny(
-                            "approval timed out; denied by default".to_owned(),
-                        ),
                     }
                 }
+                ApprovalMode::Default => self.ask_human(&request).await,
             }
         })
+    }
+}
+
+impl ClientApprover {
+    /// Put the question to the human and wait. No answer is not consent.
+    async fn ask_human(&self, request: &ApprovalRequest<'_>) -> ApprovalDecision {
+        let (id, receiver) = self.approvals.register();
+        write_json(
+            &self.writer,
+            &ServerEvent::ApprovalRequested {
+                id,
+                tool: request.tool.to_owned(),
+                preview: preview_of(request.tool, request.arguments),
+            },
+        );
+
+        match tokio::time::timeout(std::time::Duration::from_secs(120), receiver).await {
+            Ok(Ok(true)) => ApprovalDecision::Allow,
+            Ok(Ok(false)) => ApprovalDecision::Deny("the user declined".to_owned()),
+            Ok(Err(_)) => ApprovalDecision::Deny("the client disconnected".to_owned()),
+            Err(_) => ApprovalDecision::Deny("approval timed out; denied by default".to_owned()),
+        }
     }
 }
 
@@ -290,6 +293,8 @@ pub struct Gateway {
     judge: Option<Arc<dyn Judge>>,
     /// Approval mode per session, decided when the session is created.
     session_modes: std::sync::Mutex<HashMap<String, ApprovalMode>>,
+    /// Sessions whose client can answer an approval prompt.
+    interactive_sessions: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl Gateway {
@@ -303,6 +308,7 @@ impl Gateway {
             approvals: Arc::new(ApprovalRegistry::default()),
             judge,
             session_modes: std::sync::Mutex::new(HashMap::new()),
+            interactive_sessions: std::sync::Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -404,7 +410,7 @@ impl Gateway {
                 cwd,
                 interactive,
             } => {
-                let mode = ApprovalMode::for_session(interactive.unwrap_or(true));
+                let mode = ApprovalMode::for_session();
                 let session = self.store.create_session(NewSession {
                     title,
                     cwd,
@@ -414,6 +420,13 @@ impl Gateway {
                 })?;
                 if let Ok(mut modes) = self.session_modes.lock() {
                     modes.insert(session.id.clone(), mode);
+                }
+                if let Ok(mut sessions) = self.interactive_sessions.lock() {
+                    if interactive.unwrap_or(true) {
+                        sessions.insert(session.id.clone());
+                    } else {
+                        sessions.remove(&session.id);
+                    }
                 }
                 write_json(
                     writer,
@@ -596,7 +609,12 @@ impl Gateway {
                 .lock()
                 .ok()
                 .and_then(|modes| modes.get(session_id).copied())
-                .unwrap_or(ApprovalMode::Default),
+                .unwrap_or(ApprovalMode::Auto),
+            interactive: self
+                .interactive_sessions
+                .lock()
+                .map(|sessions| sessions.contains(session_id))
+                .unwrap_or(false),
         }));
 
         // Compaction runs between turns, before the new input is appended: it is

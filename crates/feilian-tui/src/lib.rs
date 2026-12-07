@@ -51,6 +51,8 @@ pub struct AppState {
     pub should_quit: bool,
     /// Set while a tool call needs the user's answer.
     pub pending_approval: Option<PendingApproval>,
+    /// Lines scrolled up from the bottom. `0` keeps the view on the newest text.
+    pub scroll: u16,
     /// Session the next turn is sent to.
     pub session_id: String,
     /// Last known session list, used by the switcher.
@@ -373,6 +375,10 @@ async fn event_loop(
                             });
                         }
                     }
+                    KeyCode::PageUp => state.scroll = state.scroll.saturating_add(10),
+                    KeyCode::PageDown => state.scroll = state.scroll.saturating_sub(10),
+                    KeyCode::Up => state.scroll = state.scroll.saturating_add(1),
+                    KeyCode::Down => state.scroll = state.scroll.saturating_sub(1),
                     KeyCode::Backspace => {
                         state.input.pop();
                     }
@@ -517,13 +523,34 @@ fn draw(frame: &mut Frame, state: &AppState) {
     ])
     .split(frame.area());
 
-    let transcript = Paragraph::new(state.transcript())
+    let text = state.transcript();
+    let inner_width = usize::from(areas[0].width.saturating_sub(2)).max(1);
+    let inner_height = usize::from(areas[0].height.saturating_sub(2)).max(1);
+
+    // Count wrapped lines so the view can stick to the bottom. Without this the
+    // newest output is rendered off-screen and the user cannot see what the agent
+    // said.
+    let total_lines: usize = text
+        .lines
+        .iter()
+        .map(|line| {
+            let width = line.width().max(1);
+            (width.div_ceil(inner_width)).max(1)
+        })
+        .sum();
+    let max_offset = total_lines.saturating_sub(inner_height);
+    let offset = max_offset.saturating_sub(usize::from(state.scroll));
+
+    let transcript = Paragraph::new(text)
         .block(Block::default().borders(Borders::ALL).title("feilian"))
-        .wrap(Wrap { trim: false });
+        .wrap(Wrap { trim: false })
+        .scroll((offset.min(u16::MAX as usize) as u16, 0));
     frame.render_widget(transcript, areas[0]);
 
     let input = Paragraph::new(state.input.as_str())
-        .block(Block::default().borders(Borders::ALL).title("prompt"));
+        .block(Block::default().borders(Borders::ALL).title("prompt"))
+        // A long prompt used to run past the edge with no way to read it back.
+        .wrap(Wrap { trim: false });
     frame.render_widget(input, areas[1]);
 
     let hint = if let Some(pending) = &state.pending_approval {
@@ -535,7 +562,7 @@ fn draw(frame: &mut Frame, state: &AppState) {
     } else {
         match state.phase {
             Phase::Idle => format!(
-                "enter: send   ctrl-n: new   ctrl-l: switch   esc: quit   [{}]",
+                "enter: send   ctrl-n: new   ctrl-l: switch   pgup/pgdn: scroll   esc: quit   [{}]",
                 short_id(&state.session_id)
             ),
             Phase::Running => "working…   ctrl-c: interrupt   esc: quit".to_owned(),
