@@ -126,22 +126,39 @@ impl Policy {
             ));
         }
 
-        // Shell composition defeats prefix matching: `ls && rm -rf x` starts with
-        // a safe command. Only single, simple invocations get the fast path.
-        let has_composition = ["&&", "||", ";", "|", "`", "$("]
-            .iter()
-            .any(|token| normalized.contains(token));
-
-        if !has_composition
-            && SAFE_PREFIXES.iter().any(|prefix| {
-                normalized == *prefix || normalized.starts_with(&format!("{prefix} "))
-            })
-        {
+        // Composition is fine as long as every segment is read-only: a pipeline
+        // like `ls -la dir | head -50` must not need a human.
+        if reads_only(normalized) {
             return Decision::Allow;
         }
 
         Decision::Review
     }
+}
+
+/// True when every segment of a composed command is a known read-only command and
+/// nothing in it can nest or redirect.
+fn reads_only(command: &str) -> bool {
+    // `2>&1` is a redirect on paper, but it only merges stderr into stdout.
+    let normalized = command.replace("2>&1", "");
+
+    // Nesting hides a command from this check; redirection writes a file.
+    if ["`", "$(", ">", "<"]
+        .iter()
+        .any(|token| normalized.contains(token))
+    {
+        return false;
+    }
+
+    normalized
+        .split(['|', '&', ';'])
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty())
+        .all(|segment| {
+            SAFE_PREFIXES
+                .iter()
+                .any(|prefix| segment == *prefix || segment.starts_with(&format!("{prefix} ")))
+        })
 }
 
 /// `rm -rf /` must be refused, but `rm -rf /tmp/build` must not be: substring
@@ -200,6 +217,21 @@ mod tests {
         assert_eq!(exec("rm -rf ./target"), Decision::Review);
         assert!(matches!(exec("rm -rf /"), Decision::Deny(_)));
         assert!(matches!(exec("rm -rf ~"), Decision::Deny(_)));
+    }
+
+    #[test]
+    fn a_read_only_pipeline_is_allowed() {
+        // Reported from a real session: this asked for approval.
+        assert_eq!(exec("ls -la ~/code/hello 2>&1 | head -50"), Decision::Allow);
+        assert_eq!(exec("cat README.md | head -20"), Decision::Allow);
+        assert_eq!(exec("git status && git diff"), Decision::Allow);
+    }
+
+    #[test]
+    fn a_pipeline_with_one_unsafe_segment_is_reviewed() {
+        assert_eq!(exec("ls && rm -rf build"), Decision::Review);
+        assert_eq!(exec("cat x | tee out.txt"), Decision::Review);
+        assert_eq!(exec("ls > files.txt"), Decision::Review);
     }
 
     #[test]

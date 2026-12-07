@@ -95,9 +95,11 @@ impl LlmJudge {
 
         let normalized = text.trim().trim_matches(|c: char| !c.is_alphanumeric());
         let upper = normalized.to_ascii_uppercase();
+        // The classifier answers ALLOW or BLOCK; DENY is accepted too so the
+        // prompt and the parser cannot drift apart silently.
         if upper.starts_with("ALLOW") {
             Verdict::Allow
-        } else if upper.starts_with("DENY") {
+        } else if upper.starts_with("BLOCK") || upper.starts_with("DENY") {
             Verdict::Deny("the automated reviewer flagged this call".to_owned())
         } else {
             Verdict::Undecided
