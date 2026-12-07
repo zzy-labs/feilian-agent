@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use feilian_approval::{Decision, Policy};
+
+mod reviewer;
 use feilian_core::{Agent, ApprovalDecision, ApprovalRequest, Approver, TurnEvent};
 use feilian_protocol::{
     PROTOCOL_VERSION, Request, Response, ServerEvent, SessionInfo, TurnSummary,
@@ -20,6 +22,7 @@ use feilian_protocol::{
 use feilian_provider::ChatCompletionsClient;
 use feilian_store::{NewSession, Store, StoreError};
 use feilian_tools::ToolRegistry;
+pub use reviewer::{Judge, LlmJudge, Verdict};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Notify, mpsc};
@@ -130,6 +133,10 @@ struct ClientApprover {
     policy: Policy,
     approvals: Arc<ApprovalRegistry>,
     writer: mpsc::UnboundedSender<String>,
+    /// Optional automated reviewer for the ambiguous middle. It may tighten a
+    /// decision but never loosens one: `Deny` never reaches it, and an
+    /// undecided verdict falls through to the human.
+    judge: Option<Arc<dyn Judge>>,
 }
 
 impl Approver for ClientApprover {
@@ -142,6 +149,14 @@ impl Approver for ClientApprover {
                 Decision::Allow => ApprovalDecision::Allow,
                 Decision::Deny(reason) => ApprovalDecision::Deny(reason),
                 Decision::Review => {
+                    if let Some(judge) = &self.judge {
+                        match judge.judge(request.tool, request.arguments).await {
+                            Verdict::Allow => return ApprovalDecision::Allow,
+                            Verdict::Deny(reason) => return ApprovalDecision::Deny(reason),
+                            Verdict::Undecided => {}
+                        }
+                    }
+
                     let (id, receiver) = self.approvals.register();
                     let preview = preview_of(request.tool, request.arguments);
                     write_json(
@@ -170,6 +185,26 @@ impl Approver for ClientApprover {
     }
 }
 
+/// Automated review is on by default because it turns most prompts into a fast
+/// decision; `FEILIAN_AUTO_REVIEW=off` restores prompt-for-everything.
+fn auto_review_judge(model: &ModelConfig) -> Option<Arc<dyn Judge>> {
+    let enabled = std::env::var("FEILIAN_AUTO_REVIEW")
+        .map(|value| value != "off" && value != "0")
+        .unwrap_or(true);
+    if !enabled {
+        return None;
+    }
+    // A cheap, non-reasoning model is the right reviewer; allow it to differ
+    // from the model doing the actual work.
+    let review_model =
+        std::env::var("FEILIAN_REVIEW_MODEL").unwrap_or_else(|_| model.model.clone());
+    Some(Arc::new(LlmJudge::new(
+        model.base_url.clone(),
+        model.api_key.clone(),
+        review_model,
+    )))
+}
+
 fn preview_of(tool: &str, arguments: &serde_json::Value) -> String {
     arguments
         .get("command")
@@ -186,16 +221,20 @@ pub struct Gateway {
     /// connection stops one; its presence also rejects a concurrent turn.
     running: std::sync::Mutex<HashMap<String, Arc<Notify>>>,
     approvals: Arc<ApprovalRegistry>,
+    /// `None` disables automated review and sends every ambiguous call to a human.
+    judge: Option<Arc<dyn Judge>>,
 }
 
 impl Gateway {
     pub fn new(store: Arc<Store>, model: ModelConfig, workspace: impl Into<PathBuf>) -> Self {
+        let judge = auto_review_judge(&model);
         Self {
             store,
             model,
             workspace: workspace.into(),
             running: std::sync::Mutex::new(HashMap::new()),
             approvals: Arc::new(ApprovalRegistry::default()),
+            judge,
         }
     }
 
@@ -425,6 +464,7 @@ impl Gateway {
             policy: Policy::new(),
             approvals: Arc::clone(&self.approvals),
             writer: writer.clone(),
+            judge: self.judge.clone(),
         }));
 
         let (tx, mut rx) = mpsc::unbounded_channel::<ServerEvent>();

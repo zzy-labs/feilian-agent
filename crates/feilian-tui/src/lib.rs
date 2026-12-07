@@ -5,7 +5,7 @@
 //! Anything that can be tested without a terminal is tested that way.
 
 use feilian_client::Client;
-use feilian_protocol::{ServerEvent, TurnSummary};
+use feilian_protocol::{ServerEvent, SessionInfo, TurnSummary};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout};
 use ratatui::text::{Line, Text};
@@ -49,6 +49,10 @@ pub struct AppState {
     pub should_quit: bool,
     /// Set while a tool call needs the user's answer.
     pub pending_approval: Option<PendingApproval>,
+    /// Session the next turn is sent to.
+    pub session_id: String,
+    /// Last known session list, used by the switcher.
+    pub sessions: Vec<SessionInfo>,
 }
 
 impl AppState {
@@ -71,6 +75,15 @@ impl AppState {
 
     pub fn push_status(&mut self, text: impl Into<String>) {
         self.entries.push(Entry::Status(text.into()));
+    }
+
+    /// Start showing a different session. The transcript is not replayed yet,
+    /// so entries are cleared rather than silently mixing two conversations.
+    pub fn begin_session(&mut self, session_id: String, note: impl Into<String>) {
+        self.entries.clear();
+        self.streaming.clear();
+        self.session_id = session_id;
+        self.push_status(note);
     }
 
     pub fn request_approval(&mut self, pending: PendingApproval) {
@@ -139,7 +152,10 @@ pub async fn run() -> Result<()> {
     let cwd = std::env::current_dir()?.display().to_string();
     let session = client.create_session("tui session".to_owned(), cwd).await?;
 
-    let mut state = AppState::default();
+    let mut state = AppState {
+        session_id: session.id.clone(),
+        ..AppState::default()
+    };
     state.push_status(format!("session {}", session.id));
 
     let (key_tx, mut key_rx) = mpsc::unbounded_channel::<Event>();
@@ -156,9 +172,10 @@ pub async fn run() -> Result<()> {
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<ServerEvent>();
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<DoneMessage>();
 
+    let (session_tx, mut session_rx) = mpsc::unbounded_channel::<SessionUpdate>();
+
     let mut terminal = ratatui::init();
     let mut client_slot = Some(client);
-    let session_id = session.id;
 
     let outcome = event_loop(
         &mut terminal,
@@ -167,9 +184,10 @@ pub async fn run() -> Result<()> {
         &mut event_rx,
         &mut done_rx,
         &mut client_slot,
-        &session_id,
         &event_tx,
         &done_tx,
+        &mut session_rx,
+        &session_tx,
     )
     .await;
 
@@ -179,6 +197,13 @@ pub async fn run() -> Result<()> {
 
 type DoneMessage = std::result::Result<(Client, TurnSummary), feilian_client::ClientError>;
 
+/// Results of session management work that runs off the UI thread.
+#[derive(Debug)]
+enum SessionUpdate {
+    Created(SessionInfo),
+    Listed(Vec<SessionInfo>),
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn event_loop(
     terminal: &mut DefaultTerminal,
@@ -187,9 +212,10 @@ async fn event_loop(
     event_rx: &mut mpsc::UnboundedReceiver<ServerEvent>,
     done_rx: &mut mpsc::UnboundedReceiver<DoneMessage>,
     client_slot: &mut Option<Client>,
-    session_id: &str,
     event_tx: &mpsc::UnboundedSender<ServerEvent>,
     done_tx: &mpsc::UnboundedSender<DoneMessage>,
+    session_rx: &mut mpsc::UnboundedReceiver<SessionUpdate>,
+    session_tx: &mpsc::UnboundedSender<SessionUpdate>,
 ) -> Result<()> {
     loop {
         terminal.draw(|frame| draw(frame, state))?;
@@ -202,11 +228,35 @@ async fn event_loop(
                 }
                 match key.code {
                     KeyCode::Esc => state.should_quit = true,
+                    KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        let updates = session_tx.clone();
+                        let cwd = std::env::current_dir()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_default();
+                        tokio::spawn(async move {
+                            if let Ok(mut control) = Client::connect_default().await
+                                && let Ok(session) =
+                                    control.create_session("tui session".to_owned(), cwd).await
+                            {
+                                let _ = updates.send(SessionUpdate::Created(session));
+                            }
+                        });
+                    }
+                    KeyCode::Char('l') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        let updates = session_tx.clone();
+                        tokio::spawn(async move {
+                            if let Ok(mut control) = Client::connect_default().await
+                                && let Ok(sessions) = control.list_sessions().await
+                            {
+                                let _ = updates.send(SessionUpdate::Listed(sessions));
+                            }
+                        });
+                    }
                     KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                         if state.phase == Phase::Running {
                             // Interrupt travels on its own connection: this one
                             // is busy reading the turn's events.
-                            let session = session_id.to_owned();
+                            let session = state.session_id.clone();
                             tokio::spawn(async move {
                                 if let Ok(mut control) = Client::connect_default().await {
                                     let _ = control.interrupt(&session).await;
@@ -223,12 +273,10 @@ async fn event_loop(
                     KeyCode::Char('y') | KeyCode::Char('Y') if state.pending_approval.is_some() => {
                         if let Some(pending) = state.take_approval() {
                             state.push_status(format!("approved {}", pending.tool));
-                            let session = session_id.to_owned();
                             tokio::spawn(async move {
                                 if let Ok(mut control) = Client::connect_default().await {
                                     let _ = control.respond_approval(pending.id, true).await;
                                 }
-                                let _ = session;
                             });
                         }
                     }
@@ -252,7 +300,7 @@ async fn event_loop(
 
                             let events = event_tx.clone();
                             let done = done_tx.clone();
-                            let session_id = session_id.to_owned();
+                            let session_id = state.session_id.clone();
                             tokio::spawn(async move {
                                 let result = client
                                     .run_turn(&session_id, &prompt, events)
@@ -300,6 +348,26 @@ async fn event_loop(
                 }
             }
 
+            maybe_update = session_rx.recv() => {
+                let Some(update) = maybe_update else { continue };
+                match update {
+                    SessionUpdate::Created(session) => {
+                        state.begin_session(session.id.clone(), format!("new session {}", session.id));
+                    }
+                    SessionUpdate::Listed(sessions) => {
+                        let next = sessions
+                            .iter()
+                            .find(|session| session.id != state.session_id)
+                            .map(|session| (session.id.clone(), session.title.clone()));
+                        state.sessions = sessions;
+                        match next {
+                            Some((id, title)) => state.begin_session(id, format!("switched to {title}")),
+                            None => state.push_status("no other session to switch to"),
+                        }
+                    }
+                }
+            }
+
             maybe_done = done_rx.recv() => {
                 let Some(result) = maybe_done else { continue };
                 match result {
@@ -327,6 +395,10 @@ async fn event_loop(
             return Ok(());
         }
     }
+}
+
+fn short_id(session_id: &str) -> &str {
+    session_id.get(..8).unwrap_or(session_id)
 }
 
 fn truncate_preview(preview: &str) -> String {
@@ -362,7 +434,10 @@ fn draw(frame: &mut Frame, state: &AppState) {
         )
     } else {
         match state.phase {
-            Phase::Idle => "enter: send   ctrl-j: newline   esc: quit".to_owned(),
+            Phase::Idle => format!(
+                "enter: send   ctrl-n: new   ctrl-l: switch   esc: quit   [{}]",
+                short_id(&state.session_id)
+            ),
             Phase::Running => "working…   ctrl-c: interrupt   esc: quit".to_owned(),
         }
     };
