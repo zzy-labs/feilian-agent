@@ -22,9 +22,23 @@ pub use types::{LlmRequest, Message, ProviderEvent, SystemBlock, ToolCall, ToolD
 
 use tokio::sync::mpsc;
 
+/// How much of a failing response body to keep. The start carries the reason
+// ("insufficient balance", "invalid api key"); the rest is noise, and an unbounded
+// body can hold a whole HTML error page.
+const ERROR_BODY_LIMIT: usize = 300;
+
+pub(crate) fn truncate_body(body: &str) -> String {
+    let trimmed = body.trim();
+    if trimmed.chars().count() <= ERROR_BODY_LIMIT {
+        return trimmed.to_owned();
+    }
+    let kept: String = trimmed.chars().take(ERROR_BODY_LIMIT).collect();
+    format!("{kept}…")
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderError {
-    #[error("provider returned HTTP {status}")]
+    #[error("provider returned HTTP {status}: {body}")]
     Http { status: u16, body: String },
     #[error("provider stream error: {0}")]
     Api(String),
@@ -144,5 +158,30 @@ mod tests {
         let mut assembler = ToolCallAssembler::default();
         assembler.push(0, Some("call_1"), None, Some("{}"));
         assert!(assembler.finish().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod error_tests {
+    use super::*;
+
+    #[test]
+    fn error_bodies_are_trimmed_but_keep_the_reason() {
+        // The reason sits at the start, so truncation must never lose it.
+        let body = format!("Insufficient Balance: {}", "x".repeat(1000));
+        let kept = truncate_body(&body);
+        assert!(kept.starts_with("Insufficient Balance"));
+        assert!(kept.chars().count() <= ERROR_BODY_LIMIT + 1);
+    }
+
+    #[test]
+    fn the_turn_error_shows_why_the_call_failed() {
+        let error = ProviderError::Http {
+            status: 402,
+            body: "Insufficient Balance".to_owned(),
+        };
+        let shown = error.to_string();
+        assert!(shown.contains("402"));
+        assert!(shown.contains("Insufficient Balance"));
     }
 }

@@ -487,12 +487,11 @@ pub fn resolve(home: &Path, cli: &CliOverrides) -> Result<ResolvedConfig> {
         .or_else(|| defaults.as_ref().map(|d| d.key_env.to_owned()))
         .unwrap_or_else(|| "FEILIAN_API_KEY".to_owned());
 
-    let api_key = secrets::resolve_secret(home, &api_key_env, true).ok_or_else(|| {
-        ConfigError::MissingApiKey {
+    let api_key = secrets::resolve_secret(home, &api_key_env, secrets::may_use_keychain(home))
+        .ok_or_else(|| ConfigError::MissingApiKey {
             provider: provider.clone(),
             env_var: api_key_env.clone(),
-        }
-    })?;
+        })?;
 
     let context_window = profile_cfg
         .and_then(|p| p.context_window)
@@ -543,7 +542,7 @@ pub fn resolve(home: &Path, cli: &CliOverrides) -> Result<ResolvedConfig> {
         .web
         .search_api_key_env
         .as_deref()
-        .and_then(|var| secrets::resolve_secret(home, var, true));
+        .and_then(|var| secrets::resolve_secret(home, var, secrets::may_use_keychain(home)));
 
     Ok(ResolvedConfig {
         home: home.to_path_buf(),

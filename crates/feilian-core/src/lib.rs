@@ -39,7 +39,7 @@ pub use render::system_reminder;
 pub enum TurnError {
     #[error("persistence failed")]
     Store(#[from] StoreError),
-    #[error("model call failed")]
+    #[error("model call failed: {0}")]
     Provider(#[from] ProviderError),
     #[error("stored message is not a valid conversation entry")]
     CorruptHistory(#[source] serde_json::Error),

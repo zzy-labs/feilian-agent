@@ -183,13 +183,12 @@ pub fn resolve_feishu(home: &Path) -> Result<Option<ResolvedFeishuConfig>> {
         .app_secret_env
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "FEILIAN_FEISHU_APP_SECRET".to_owned());
-    let app_secret = secrets::resolve_secret(home, &secret_env, true).ok_or_else(|| {
-        ConfigError::MissingImSetting {
+    let app_secret = secrets::resolve_secret(home, &secret_env, secrets::may_use_keychain(home))
+        .ok_or_else(|| ConfigError::MissingImSetting {
             platform: "feishu".to_owned(),
             field: "app_secret",
             hint: format!("run `feilian config set-secret {secret_env} <SECRET>`"),
-        }
-    })?;
+        })?;
 
     let raw_domain = std::env::var("FEILIAN_FEISHU_DOMAIN")
         .ok()
@@ -273,13 +272,12 @@ pub fn resolve_telegram(home: &Path) -> Result<Option<ResolvedTelegramConfig>> {
         .bot_token_env
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "FEILIAN_TG_BOT_TOKEN".to_owned());
-    let bot_token = secrets::resolve_secret(home, &token_env, true).ok_or_else(|| {
-        ConfigError::MissingImSetting {
+    let bot_token = secrets::resolve_secret(home, &token_env, secrets::may_use_keychain(home))
+        .ok_or_else(|| ConfigError::MissingImSetting {
             platform: "telegram".to_owned(),
             field: "bot_token",
             hint: format!("run `feilian config set-secret {token_env} <BOT_TOKEN>`"),
-        }
-    })?;
+        })?;
 
     let api_base = std::env::var("FEILIAN_TG_API_BASE")
         .ok()

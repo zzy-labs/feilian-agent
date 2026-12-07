@@ -86,14 +86,18 @@ impl Approver for ClientApprover {
         request: ApprovalRequest<'a>,
     ) -> Pin<Box<dyn Future<Output = ApprovalDecision> + Send + 'a>> {
         Box::pin(async move {
-            match self.policy.evaluate(request.tool, request.arguments) {
+            let always_ask = match self.policy.evaluate(request.tool, request.arguments) {
                 Decision::Deny(reason) => return ApprovalDecision::Deny(reason),
                 Decision::Allow => return ApprovalDecision::Allow,
-                // The sandbox bounds ambiguous commands, but `AlwaysAsk` still
-                // requires a human because workspace deletes are not reversible.
+                // The sandbox bounds an ambiguous command, so it can be auto-approved.
                 Decision::Review if self.sandboxed => return ApprovalDecision::Allow,
-                Decision::Review | Decision::AlwaysAsk => {}
-            }
+                Decision::Review => false,
+                // `AlwaysAsk` means the sandbox cannot undo it, so a human decides.
+                // It must not be swallowed by the classifier below: a reviewer that
+                // denies destructive commands on its own turns "ask me first" into
+                // "you were never asked".
+                Decision::AlwaysAsk => true,
+            };
 
             // Unattended sessions must never wait for interactive approval
             // (AGENTS.md invariant 3).
@@ -112,6 +116,8 @@ impl Approver for ClientApprover {
                 ApprovalMode::DontAsk => ApprovalDecision::Deny(
                     "the approval policy requires review and this session never asks".to_owned(),
                 ),
+                // An explicit "a human must decide" short-circuits the classifier.
+                ApprovalMode::Auto if always_ask => self.ask_human(&request).await,
                 ApprovalMode::Auto => self.run_judge(&request).await,
                 ApprovalMode::Default => self.ask_human(&request).await,
             }

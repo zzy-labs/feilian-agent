@@ -116,10 +116,13 @@ impl ModelClient {
                 continue;
             }
 
+            // The body carries the reason ("Insufficient Balance", "invalid api key").
+            // Dropping it left users with "model call failed" and no way to know their
+            // credit ran out; keeping it whole would put an HTML page in a chat bubble.
             let body = response.text().await.unwrap_or_default();
             return Err(ProviderError::Http {
                 status: status_code,
-                body,
+                body: crate::truncate_body(&body),
             });
         }
     }

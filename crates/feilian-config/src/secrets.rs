@@ -24,6 +24,16 @@ pub fn keychain_enabled() -> bool {
     std::env::var_os("FEILIAN_HOME").is_none()
 }
 
+/// Whether resolving from `home` may consult the host keychain.
+///
+/// Only the live install may. A different home means a test, a profile, or a
+/// throwaway deployment, and reading the developer's real keychain from one of those
+/// makes results depend on secrets that happen to be on the machine — which is how a
+/// test passed on CI and failed on a laptop that had a bot token stored.
+pub fn may_use_keychain(home: &Path) -> bool {
+    home == crate::feilian_home()
+}
+
 /// Resolve a secret by variable name: env -> OS keychain -> `secrets.env`.
 pub fn resolve_secret(home: &Path, key: &str, use_keychain: bool) -> Option<String> {
     if let Ok(value) = std::env::var(key)
