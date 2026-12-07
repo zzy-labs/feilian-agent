@@ -77,6 +77,16 @@ impl Rendered {
             .join("\n\n")
     }
 
+    /// Append a session-specific section. Always after the static ones: moving
+    /// it earlier would invalidate the provider's cached prefix.
+    pub fn push_section(&mut self, name: &'static str, text: String, cacheable: bool) {
+        self.sections.push(Section {
+            name,
+            text,
+            cacheable,
+        });
+    }
+
     /// Stable identity of the rendered text, for correlating a turn with the
     /// prompt that produced it. Not a cryptographic hash: this is a fingerprint,
     /// not a signature.
@@ -186,6 +196,55 @@ pub fn skill(name: &str, description: &str, body: &str, variant: Variant) -> Res
     })
 }
 
+/// Render saved memory entries as a prompt section.
+///
+/// Keys are rendered in the order given (the store sorts them) so the block is
+/// byte-stable between turns.
+pub fn memory(entries: &[(String, String)], variant: Variant) -> Result<Rendered> {
+    let mut variables = HashMap::new();
+    let rendered_entries = entries
+        .iter()
+        .map(|(key, content)| format!("- {key}: {content}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    variables.insert("entries", rendered_entries.as_str());
+
+    Ok(Rendered {
+        sections: vec![Section {
+            name: "memory",
+            text: render(&load("memory", variant)?, &variables)?,
+            cacheable: false,
+        }],
+        variant,
+    })
+}
+
+/// Render the skill index: one line per enabled skill.
+pub fn skills(index: &[(String, String)], variant: Variant) -> Result<Rendered> {
+    let mut variables = HashMap::new();
+    let rendered_entries = index
+        .iter()
+        .map(|(name, description)| {
+            if description.is_empty() {
+                format!("- {name}")
+            } else {
+                format!("- {name}: {description}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    variables.insert("entries", rendered_entries.as_str());
+
+    Ok(Rendered {
+        sections: vec![Section {
+            name: "skills",
+            text: render(&load("skills", variant)?, &variables)?,
+            cacheable: false,
+        }],
+        variant,
+    })
+}
+
 /// Human-readable dump, with section boundaries visible. Used by
 /// `feilian prompt dump` so a reviewer can see exactly what the model receives.
 pub fn dump(rendered: &Rendered) -> String {
@@ -259,6 +318,8 @@ fn embedded(name: &str, variant: Variant) -> Option<String> {
         ("reviewer", _) => include_str!("../prompts/reviewer.md"),
         ("compaction", _) => include_str!("../prompts/compaction.md"),
         ("skill", _) => include_str!("../prompts/skill.md"),
+        ("memory", _) => include_str!("../prompts/memory.md"),
+        ("skills", _) => include_str!("../prompts/skills.md"),
         _ => return None,
     };
     Some(text.to_owned())
@@ -392,6 +453,44 @@ mod tests {
         let text = rendered.text();
         assert!(text.contains("file paths and command names exact"));
         assert!(text.contains("still open"));
+    }
+
+    #[test]
+    fn memory_entries_are_rendered_as_stable_lines() {
+        let entries = vec![
+            ("editor".to_owned(), "neovim".to_owned()),
+            ("timezone".to_owned(), "Asia/Taipei".to_owned()),
+        ];
+        let text = memory(&entries, Variant::Default).expect("render").text();
+
+        assert!(text.contains("- editor: neovim"));
+        assert!(text.contains("- timezone: Asia/Taipei"));
+        // Order matters: the injected block must not shuffle between turns.
+        let first = text.find("editor").expect("editor");
+        let second = text.find("timezone").expect("timezone");
+        assert!(first < second);
+    }
+
+    #[test]
+    fn the_skill_index_lists_enabled_skills_by_name() {
+        let index = vec![
+            ("deploy".to_owned(), "Ship the service".to_owned()),
+            ("triage".to_owned(), String::new()),
+        ];
+        let text = skills(&index, Variant::Default).expect("render").text();
+
+        assert!(text.contains("- deploy: Ship the service"));
+        assert!(text.contains("- triage"));
+        assert!(text.contains("never overrides the environment rules"));
+    }
+
+    #[test]
+    fn appended_sections_land_after_the_cacheable_prefix() {
+        let mut rendered = system(&context(), Variant::Default).expect("render");
+        rendered.push_section("memory", "notes".to_owned(), false);
+
+        assert_eq!(rendered.cacheable_prefix_len(), 1);
+        assert_eq!(rendered.sections.last().map(|s| s.name), Some("memory"));
     }
 
     #[test]

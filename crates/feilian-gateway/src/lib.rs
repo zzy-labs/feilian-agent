@@ -484,12 +484,19 @@ impl Gateway {
             workspace: self.workspace.display().to_string(),
             model: self.model.model.clone(),
         };
-        let system_prompt = feilian_prompts::system(&prompt_context, variant)
-            .map(|rendered| rendered.text())
-            .unwrap_or_else(|error| {
+        // Session-specific sections are appended after the static ones: the
+        // cacheable prefix must not move.
+        let system_prompt = match feilian_prompts::system(&prompt_context, variant) {
+            Ok(mut rendered) => {
+                self.append_skills(&mut rendered, variant);
+                self.append_memory(&mut rendered, variant);
+                rendered.text()
+            }
+            Err(error) => {
                 eprintln!("failed to build the system prompt: {error}");
                 String::new()
-            });
+            }
+        };
 
         let agent = Agent::new(
             ChatCompletionsClient::new(&self.model.base_url, &self.model.api_key),
@@ -614,6 +621,42 @@ impl Gateway {
         }
 
         write_json(writer, event);
+    }
+
+    fn append_skills(
+        &self,
+        rendered: &mut feilian_prompts::Rendered,
+        variant: feilian_prompts::Variant,
+    ) {
+        let Ok(skills) = self.store.list_skills(true) else {
+            return;
+        };
+        if skills.is_empty() {
+            return;
+        }
+        let index: Vec<(String, String)> = skills
+            .iter()
+            .map(|skill| (skill.name.clone(), skill.description.clone()))
+            .collect();
+        if let Ok(section) = feilian_prompts::skills(&index, variant) {
+            rendered.push_section("skills", section.text(), false);
+        }
+    }
+
+    fn append_memory(
+        &self,
+        rendered: &mut feilian_prompts::Rendered,
+        variant: feilian_prompts::Variant,
+    ) {
+        // `user` is who they are; `memory` is what was learned about the work.
+        let mut entries = self.store.memories("user").unwrap_or_default();
+        entries.extend(self.store.memories("memory").unwrap_or_default());
+        if entries.is_empty() {
+            return;
+        }
+        if let Ok(section) = feilian_prompts::memory(&entries, variant) {
+            rendered.push_section("memory", section.text(), false);
+        }
     }
 
     /// Register a turn, returning its cancel handle. `None` means the session

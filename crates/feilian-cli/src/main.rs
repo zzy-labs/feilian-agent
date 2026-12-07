@@ -75,6 +75,14 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     std::fs::create_dir_all(&home)?;
 
     let store = Arc::new(Store::open(home.join("state.db"))?);
+
+    // Index the skills directory once at startup so turn assembly stays cheap.
+    let skills_dir = home.join("skills");
+    match feilian_skills::sync(&store, &skills_dir) {
+        Ok(0) => {}
+        Ok(count) => println!("indexed {count} skill(s) from {}", skills_dir.display()),
+        Err(error) => eprintln!("failed to index skills: {error}"),
+    }
     let model = feilian_gateway::ModelConfig::from_env()?;
     let socket = home.join("feilian.sock");
 
