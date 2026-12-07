@@ -1,0 +1,19 @@
+[package]
+name = "feilian-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true
+# `bundled` compiles SQLite from source with FTS5 enabled. This is the one C
+# dependency we accept: there is no pure-Rust equivalent with FTS5 parity, and
+# bundling keeps the build reproducible and avoids depending on a system
+# libsqlite3 with unknown compile flags.
+rusqlite.workspace = true
+uuid.workspace = true

@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/feilian-protocol",
     "crates/feilian-exec",
+    "crates/feilian-store",
     "crates/feilian-cli",
 ]
 
@@ -19,8 +20,11 @@ repository = "https://github.com/zzy-labs/feilian-agent"
 # wildcard dependency and the bans check fails.
 feilian-protocol = { version = "0.1.0", path = "crates/feilian-protocol" }
 feilian-exec = { version = "0.1.0", path = "crates/feilian-exec" }
+feilian-store = { version = "0.1.0", path = "crates/feilian-store" }
 
 thiserror = "2"
+rusqlite = { version = "0.43", features = ["bundled"] }
+uuid = { version = "1", features = ["v4"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 
 [workspace.lints.rust]
