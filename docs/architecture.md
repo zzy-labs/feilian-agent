@@ -15,6 +15,10 @@
 | D2 | 产品形态 | **daemon + 瘦客户端分离**，daemon 是唯一会话权威 |
 | D3 | v1 能力 | 会话持久化+FTS、技能、长期记忆、子代理并行、cron、IM 网关 |
 | D4 | 优先目标 | 单二进制分发/性能、安全隔离、面向公众 |
+| D5 | IM 平台 | Telegram、飞书/Lark、钉钉、企业微信、QQ（**微信个人号不做**） |
+| D6 | 模型接入 | OpenAI Responses、OpenAI 兼容（国产为主 + OpenRouter）、Anthropic |
+| D7 | 许可证 | Apache-2.0 |
+| D8 | 用户模型 | **单用户本地**；daemon 默认只监听 UDS，不暴露公网 |
 
 ## 3. 进程模型
 
@@ -153,7 +157,16 @@ pub trait Provider: Send + Sync {
 pub enum ProviderEvent { TextDelta(..), ReasoningDelta(..), ToolCallDelta(..), Usage(..), Done(..) }
 ```
 
-三种 wire：`responses`（OpenAI Responses API，与 codex 同款）、`chat_completions`（DeepSeek/OpenRouter/Qwen/Kimi 等 OpenAI 兼容端点）、`anthropic_messages`（后置）。统一收敛为内部消息模型 + `ResponseItem`。
+三种 wire：`responses`（OpenAI Responses API，与 codex 同款）、`chat_completions`（DeepSeek/OpenRouter/Qwen/Kimi 等 OpenAI 兼容端点）、`anthropic_messages`。统一收敛为内部消息模型 + `ResponseItem`。
+
+首批覆盖（D6）：
+
+| provider | wire | 备注 |
+|---|---|---|
+| OpenAI | `responses` | 与 codex 同接口，工具调用/推理兼容性最好 |
+| DeepSeek / Qwen / Kimi / GLM | `chat_completions` | 国内可用性 + 价格 |
+| OpenRouter | `chat_completions` | 同一个 wire，只是 base_url 与模型名不同，**不新增适配器** |
+| Anthropic | `anthropic_messages` | 工具调用强，wire 独立，最后接 |
 
 必须有：流式工具调用增量拼装（`tool_call_id` 分片聚合）、重试与退避、限流、超时、用量记账。
 
@@ -201,7 +214,20 @@ pub trait ImAdapter {
 }
 ```
 
-adapter 只做 ingress/egress；会话绑定、审批、限流都在 gateway。平台清单待定（§17-Q1）。
+adapter 只做 ingress/egress；会话绑定、审批、限流都在 gateway。
+
+平台与接入方式（D5）：
+
+| 平台 | 接入方式 | 备注 |
+|---|---|---|
+| Telegram | Bot API 长轮询 | 最先做，最简单，无审核 |
+| 飞书 / Lark | 官方开放平台，WebSocket 长连接 | 机器人能力完整，优先级第二 |
+| 钉钉 | 官方 Stream 模式长连接 | 文档/SDK 略弱于飞书 |
+| 企业微信 | 应用消息 + 回调 | 权限与审核较繁 |
+| QQ | 官方 Bot API | 生态开放，放最后 |
+| ~~微信个人号~~ | — | 非官方协议，封号与合规风险，**明确不做** |
+
+无人值守会话的审批降级（§7.2）对 IM 通道尤其关键：IM 侧默认不提供交互审批，危险命令直接拒绝。
 
 ## 15. 客户端
 
@@ -240,9 +266,13 @@ adapter 只做 ingress/egress；会话绑定、审批、限流都在 gateway。�
 | 中国 IM 平台多为私有/半开放协议 | 适配成本高 | 优先官方 Bot/Webhook/Stream 模式，个人号微信不做 |
 | 公网 daemon 暴露风险 | 认证缺失导致越权 | 默认仅 UDS；远程必须显式开启 + token |
 
-## 19. 待决策
+## 19. 已决策与遗留
 
-- **Q1 IM 平台清单**：Telegram + ？（飞书 / 钉钉 / 企业微信 / QQ / 微信个人号）
-- **Q2 首批模型 provider**：OpenAI Responses / OpenAI 兼容（DeepSeek、Qwen、Kimi、GLM、OpenRouter）/ 自建端点，优先哪个
-- **Q3 许可证**：Apache-2.0 / MIT / AGPL-3.0（影响「面向公众」的社区策略）
-- **Q4 是否多用户**：daemon 是否需要服务多个用户/多租户（影响会话归属与鉴权模型）
+2026-12-07 已定：D1 codex 只复用底座、D2 daemon + 瘦客户端、D3 v1 能力范围、D4 优先目标、D5 五个 IM 平台、D6 三种 wire、D7 Apache-2.0、D8 单用户本地。
+
+本轮**不阻塞 M0**、后续再定的问题：
+
+- **品牌与产品名**：`feilian` / 飞廉 是否定稿；二进制的名字会出现在用户 PATH、安装脚本、包管理器里，越早定越省事。
+- **i18n**：面向公众是否需要中英双语（hermes 的五层回退是反面教材，我们最多做 zh-CN / en 两套）。
+- **遥测**：默认关闭是底线；要不要提供完全关闭之外的 opt-in 匿名指标。
+- **M0 的任务拆分粒度**：见 §17，具体到 issue 级拆分在动工时定。
