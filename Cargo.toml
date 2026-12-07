@@ -5,6 +5,8 @@ members = [
     "crates/feilian-exec",
     "crates/feilian-store",
     "crates/feilian-provider",
+    "crates/feilian-tools",
+    "crates/feilian-core",
     "crates/feilian-cli",
 ]
 
@@ -23,6 +25,8 @@ feilian-protocol = { version = "0.1.0", path = "crates/feilian-protocol" }
 feilian-exec = { version = "0.1.0", path = "crates/feilian-exec" }
 feilian-store = { version = "0.1.0", path = "crates/feilian-store" }
 feilian-provider = { version = "0.1.0", path = "crates/feilian-provider" }
+feilian-tools = { version = "0.1.0", path = "crates/feilian-tools" }
+feilian-core = { version = "0.1.0", path = "crates/feilian-core" }
 
 thiserror = "2"
 rusqlite = { version = "0.43", features = ["bundled"] }

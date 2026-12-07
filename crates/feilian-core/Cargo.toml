@@ -1,0 +1,18 @@
+[package]
+name = "feilian-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+feilian-provider.workspace = true
+feilian-store.workspace = true
+feilian-tools.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true

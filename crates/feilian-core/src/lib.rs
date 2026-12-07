@@ -1,0 +1,408 @@
+//! The agent turn loop.
+//!
+//! One turn: user input → model → tool calls → results → model → … until the
+//! model stops asking for tools. Everything that happened is persisted before
+//! the next step runs, so a crash mid-turn loses at most the in-flight step.
+//!
+//! Tool-call assembly happens here, not in the provider: the provider reports
+//! deltas, and exactly one place turns them into calls.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use feilian_provider::{
+    LlmRequest, Message, Provider, ProviderError, ProviderEvent, ToolCall, ToolCallAssembler,
+};
+use feilian_store::{Store, StoreError};
+use feilian_tools::{ToolContext, ToolError, ToolOutput, ToolRegistry};
+use tokio::sync::mpsc;
+
+#[derive(Debug, thiserror::Error)]
+pub enum TurnError {
+    #[error("persistence failed")]
+    Store(#[from] StoreError),
+    #[error("model call failed")]
+    Provider(#[from] ProviderError),
+    #[error("stored message is not a valid conversation entry")]
+    CorruptHistory(#[source] serde_json::Error),
+    #[error("turn exceeded {0} steps without finishing")]
+    TooManySteps(usize),
+    #[error("tool dispatch failed")]
+    Tool(#[from] ToolError),
+}
+
+pub type Result<T> = std::result::Result<T, TurnError>;
+
+/// What a completed turn produced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnOutcome {
+    /// Final assistant text.
+    pub text: String,
+    /// Model calls made during the turn (1 + number of tool rounds).
+    pub steps: usize,
+    /// Tool calls executed.
+    pub tools_run: usize,
+}
+
+pub struct Agent<P: Provider> {
+    provider: P,
+    tools: ToolRegistry,
+    store: Arc<Store>,
+    workspace: PathBuf,
+    model: String,
+    max_steps: usize,
+}
+
+impl<P: Provider> Agent<P> {
+    pub fn new(
+        provider: P,
+        tools: ToolRegistry,
+        store: Arc<Store>,
+        workspace: impl Into<PathBuf>,
+        model: impl Into<String>,
+    ) -> Self {
+        Self {
+            provider,
+            tools,
+            store,
+            workspace: workspace.into(),
+            model: model.into(),
+            max_steps: 20,
+        }
+    }
+
+    pub fn with_max_steps(mut self, max_steps: usize) -> Self {
+        self.max_steps = max_steps;
+        self
+    }
+
+    pub async fn run_turn(&self, session_id: &str, input: &str) -> Result<TurnOutcome> {
+        self.persist(
+            session_id,
+            &Message::User {
+                content: input.to_owned(),
+            },
+        )?;
+
+        let mut history = self.history(session_id)?;
+        let mut steps = 0;
+        let mut tools_run = 0;
+
+        loop {
+            if steps >= self.max_steps {
+                return Err(TurnError::TooManySteps(self.max_steps));
+            }
+            steps += 1;
+
+            let request = LlmRequest {
+                model: self.model.clone(),
+                messages: history.clone(),
+                tools: self.tools.definitions(),
+                temperature: None,
+                max_tokens: None,
+            };
+
+            let (text, calls) = self.collect(request).await?;
+
+            let assistant = Message::Assistant {
+                content: (!text.is_empty()).then(|| text.clone()),
+                tool_calls: calls.clone(),
+            };
+            self.persist(session_id, &assistant)?;
+            history.push(assistant);
+
+            if calls.is_empty() {
+                return Ok(TurnOutcome {
+                    text,
+                    steps,
+                    tools_run,
+                });
+            }
+
+            for call in calls {
+                let output = self.run_tool(&call).await;
+                tools_run += 1;
+                let message = Message::Tool {
+                    tool_call_id: call.id.clone(),
+                    content: output.content,
+                };
+                self.persist(session_id, &message)?;
+                history.push(message);
+            }
+        }
+    }
+
+    /// Drive one model call, returning its text and any assembled tool calls.
+    async fn collect(&self, request: LlmRequest) -> Result<(String, Vec<ToolCall>)> {
+        let (tx, mut rx) = mpsc::channel(64);
+        self.provider.stream(request, tx).await?;
+
+        let mut text = String::new();
+        let mut assembler = ToolCallAssembler::default();
+
+        while let Some(event) = rx.recv().await {
+            match event {
+                ProviderEvent::TextDelta(delta) => text.push_str(&delta),
+                ProviderEvent::ToolCallDelta {
+                    index,
+                    id,
+                    name,
+                    arguments,
+                } => assembler.push(index, id.as_deref(), name.as_deref(), arguments.as_deref()),
+                ProviderEvent::ReasoningDelta(_) | ProviderEvent::Usage { .. } => {}
+                ProviderEvent::Done { .. } => {}
+            }
+        }
+
+        Ok((text, assembler.finish()))
+    }
+
+    async fn run_tool(&self, call: &ToolCall) -> ToolOutput {
+        let arguments = match serde_json::from_str(&call.arguments) {
+            Ok(arguments) => arguments,
+            Err(error) => {
+                return ToolOutput::error(format!(
+                    "arguments for {} are not valid JSON: {error}",
+                    call.name
+                ));
+            }
+        };
+
+        let ctx = ToolContext {
+            workspace: self.workspace.clone(),
+        };
+
+        match self.tools.execute(&ctx, &call.name, arguments).await {
+            Ok(output) => output,
+            Err(error) => ToolOutput::error(error.to_string()),
+        }
+    }
+
+    fn persist(&self, session_id: &str, message: &Message) -> Result<()> {
+        let content = serde_json::to_string(message).map_err(TurnError::CorruptHistory)?;
+        let role = role_of(message);
+        self.store.append_message(session_id, role, &content)?;
+        Ok(())
+    }
+
+    fn history(&self, session_id: &str) -> Result<Vec<Message>> {
+        self.store
+            .messages(session_id)?
+            .into_iter()
+            .map(|row| serde_json::from_str(&row.content).map_err(TurnError::CorruptHistory))
+            .collect()
+    }
+}
+
+fn role_of(message: &Message) -> &'static str {
+    match message {
+        Message::System { .. } => "system",
+        Message::User { .. } => "user",
+        Message::Assistant { .. } => "assistant",
+        Message::Tool { .. } => "tool",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use tokio::sync::mpsc::Sender;
+
+    /// Replays scripted responses so the loop can be tested without a network.
+    struct FakeProvider {
+        script: Mutex<VecDeque<Vec<ProviderEvent>>>,
+    }
+
+    impl FakeProvider {
+        fn new(script: Vec<Vec<ProviderEvent>>) -> Self {
+            Self {
+                script: Mutex::new(script.into()),
+            }
+        }
+    }
+
+    impl Provider for FakeProvider {
+        async fn stream(
+            &self,
+            _request: LlmRequest,
+            events: Sender<ProviderEvent>,
+        ) -> std::result::Result<(), ProviderError> {
+            let next = self
+                .script
+                .lock()
+                .map_err(|_| ProviderError::ReceiverDropped)?
+                .pop_front()
+                .unwrap_or_else(|| {
+                    vec![ProviderEvent::Done {
+                        finish_reason: Some("stop".to_owned()),
+                    }]
+                });
+
+            for event in next {
+                events
+                    .send(event)
+                    .await
+                    .map_err(|_| ProviderError::ReceiverDropped)?;
+            }
+            Ok(())
+        }
+    }
+
+    fn agent(script: Vec<Vec<ProviderEvent>>) -> (Agent<FakeProvider>, Arc<Store>, String) {
+        let store = Arc::new(Store::open_in_memory().expect("store"));
+        let session = store
+            .create_session(feilian_store::NewSession {
+                title: "test".to_owned(),
+                cwd: std::env::temp_dir().display().to_string(),
+                provider: None,
+                model: None,
+                parent_id: None,
+            })
+            .expect("session");
+
+        let agent = Agent::new(
+            FakeProvider::new(script),
+            ToolRegistry::with_builtins(),
+            Arc::clone(&store),
+            std::env::temp_dir(),
+            "fake-model",
+        );
+        (agent, store, session.id)
+    }
+
+    fn tool_call(command: &str) -> Vec<ProviderEvent> {
+        vec![
+            ProviderEvent::TextDelta("running".to_owned()),
+            ProviderEvent::ToolCallDelta {
+                index: 0,
+                id: Some("call_1".to_owned()),
+                name: Some("exec_command".to_owned()),
+                arguments: Some(format!("{{\"command\":\"{command}\"}}")),
+            },
+            ProviderEvent::Done {
+                finish_reason: Some("tool_calls".to_owned()),
+            },
+        ]
+    }
+
+    #[tokio::test]
+    async fn plain_answer_persists_user_and_assistant() {
+        let (agent, store, session_id) = agent(vec![vec![
+            ProviderEvent::TextDelta("hello".to_owned()),
+            ProviderEvent::Done {
+                finish_reason: Some("stop".to_owned()),
+            },
+        ]]);
+
+        let outcome = agent.run_turn(&session_id, "hi").await.expect("turn");
+        assert_eq!(outcome.text, "hello");
+        assert_eq!(outcome.steps, 1);
+        assert_eq!(outcome.tools_run, 0);
+
+        let messages = store.messages(&session_id).expect("messages");
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].role, "user");
+        assert_eq!(messages[1].role, "assistant");
+    }
+
+    #[tokio::test]
+    async fn tool_call_runs_and_feeds_the_result_back() {
+        let (agent, store, session_id) = agent(vec![
+            tool_call("echo from-tool"),
+            vec![
+                ProviderEvent::TextDelta("done".to_owned()),
+                ProviderEvent::Done {
+                    finish_reason: Some("stop".to_owned()),
+                },
+            ],
+        ]);
+
+        let outcome = agent.run_turn(&session_id, "run echo").await.expect("turn");
+        assert_eq!(outcome.text, "done");
+        assert_eq!(outcome.steps, 2);
+        assert_eq!(outcome.tools_run, 1);
+
+        let messages = store.messages(&session_id).expect("messages");
+        let roles: Vec<&str> = messages.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, vec!["user", "assistant", "tool", "assistant"]);
+        assert!(messages[2].content.contains("from-tool"));
+    }
+
+    #[tokio::test]
+    async fn unknown_tool_is_reported_to_the_model_instead_of_aborting() {
+        let (agent, store, session_id) = agent(vec![
+            vec![
+                ProviderEvent::ToolCallDelta {
+                    index: 0,
+                    id: Some("call_1".to_owned()),
+                    name: Some("no_such_tool".to_owned()),
+                    arguments: Some("{}".to_owned()),
+                },
+                ProviderEvent::Done {
+                    finish_reason: Some("tool_calls".to_owned()),
+                },
+            ],
+            vec![
+                ProviderEvent::TextDelta("recovered".to_owned()),
+                ProviderEvent::Done {
+                    finish_reason: Some("stop".to_owned()),
+                },
+            ],
+        ]);
+
+        let outcome = agent.run_turn(&session_id, "go").await.expect("turn");
+        assert_eq!(outcome.text, "recovered");
+
+        let messages = store.messages(&session_id).expect("messages");
+        assert!(messages[2].content.contains("unknown tool"));
+    }
+
+    #[tokio::test]
+    async fn step_limit_stops_a_runaway_loop() {
+        let looping = vec![tool_call("true"); 4];
+        let store = Arc::new(Store::open_in_memory().expect("store"));
+        let session = store
+            .create_session(feilian_store::NewSession {
+                title: "loop".to_owned(),
+                cwd: std::env::temp_dir().display().to_string(),
+                provider: None,
+                model: None,
+                parent_id: None,
+            })
+            .expect("session");
+        let agent = Agent::new(
+            FakeProvider::new(looping),
+            ToolRegistry::with_builtins(),
+            Arc::clone(&store),
+            std::env::temp_dir(),
+            "fake-model",
+        )
+        .with_max_steps(2);
+
+        let error = agent
+            .run_turn(&session.id, "loop")
+            .await
+            .expect_err("limit");
+        assert!(matches!(error, TurnError::TooManySteps(2)));
+    }
+
+    #[test]
+    fn role_of_maps_every_variant() {
+        assert_eq!(
+            role_of(&Message::Assistant {
+                content: None,
+                tool_calls: Vec::<ToolCall>::new()
+            }),
+            "assistant"
+        );
+        assert_eq!(
+            role_of(&Message::Tool {
+                tool_call_id: "id".to_owned(),
+                content: "x".to_owned()
+            }),
+            "tool"
+        );
+    }
+}

@@ -1,0 +1,144 @@
+//! `exec_command`: run a shell command inside the sandbox.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+
+use feilian_exec::{ExecError, ExecOutput, ExecRequest, run_sandboxed};
+use feilian_provider::ToolDefinition;
+use serde_json::Value;
+
+use crate::{Tool, ToolContext, ToolOutput, object_schema, required_str};
+
+/// Output beyond this is truncated before it reaches the model. A runaway
+/// command should cost a bounded number of tokens, not the whole context.
+const MAX_CAPTURE_CHARS: usize = 20_000;
+
+pub struct ExecCommand;
+
+impl Tool for ExecCommand {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "exec_command".to_owned(),
+            description: "Run a shell command. The command runs sandboxed: \
+                          network access is disabled and writes are limited to the workspace."
+                .to_owned(),
+            parameters: object_schema(&[("command", "Shell command to execute")], &["command"]),
+        }
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        arguments: Value,
+    ) -> Pin<Box<dyn Future<Output = ToolOutput> + Send + 'a>> {
+        Box::pin(async move {
+            let command = match required_str("exec_command", &arguments, "command") {
+                Ok(command) => command.to_owned(),
+                Err(error) => return ToolOutput::error(error.to_string()),
+            };
+
+            let request = ExecRequest {
+                program: "/bin/sh".to_owned(),
+                args: vec!["-c".to_owned(), command],
+                cwd: ctx.workspace.clone(),
+                env: HashMap::new(),
+            };
+
+            match run_sandboxed(request).await {
+                Ok(output) => format_output(&output),
+                // A sandbox that cannot be built fails the tool call loudly
+                // instead of running the command unsandboxed.
+                Err(error @ ExecError::NoSandbox) => ToolOutput::error(error.to_string()),
+                Err(error) => ToolOutput::error(format!("failed to run command: {error}")),
+            }
+        })
+    }
+}
+
+fn format_output(output: &ExecOutput) -> ToolOutput {
+    // Plain text rather than JSON: the model reads this directly, and the
+    // structure it needs (status, streams) is obvious without parsing.
+    let mut content = format!("exit_code: {}\nstdout:\n", output.status);
+    content.push_str(&truncate(&output.stdout_lossy()));
+    content.push_str("\nstderr:\n");
+    content.push_str(&truncate(&String::from_utf8_lossy(&output.stderr)));
+
+    ToolOutput {
+        content,
+        is_error: output.status != 0,
+    }
+}
+
+fn truncate(text: &str) -> String {
+    if text.chars().count() <= MAX_CAPTURE_CHARS {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(MAX_CAPTURE_CHARS).collect();
+    format!("{kept}\n[truncated at {MAX_CAPTURE_CHARS} characters]")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ToolContext, ToolRegistry};
+    use serde_json::json;
+
+    fn ctx() -> ToolContext {
+        ToolContext {
+            workspace: std::env::temp_dir(),
+        }
+    }
+
+    #[tokio::test]
+    async fn runs_a_command_and_reports_stdout() {
+        let output = ExecCommand
+            .call(&ctx(), json!({ "command": "echo hello-from-tool" }))
+            .await;
+
+        assert!(!output.is_error, "content: {}", output.content);
+        assert!(output.content.contains("hello-from-tool"));
+        assert!(output.content.contains("exit_code: 0"));
+    }
+
+    #[tokio::test]
+    async fn non_zero_exit_is_reported_as_an_error_result() {
+        let output = ExecCommand
+            .call(&ctx(), json!({ "command": "exit 3" }))
+            .await;
+
+        assert!(output.is_error);
+        assert!(output.content.contains("exit_code: 3"));
+    }
+
+    #[tokio::test]
+    async fn missing_command_is_an_argument_error() {
+        let output = ExecCommand.call(&ctx(), json!({})).await;
+        assert!(output.is_error);
+        assert!(output.content.contains("command"));
+    }
+
+    #[tokio::test]
+    async fn output_is_truncated() {
+        let output = ExecCommand
+            .call(&ctx(), json!({ "command": "yes x | head -c 50000" }))
+            .await;
+
+        assert!(output.content.contains("[truncated at"));
+    }
+
+    #[tokio::test]
+    async fn registry_runs_a_tool_by_name() {
+        let registry = ToolRegistry::with_builtins();
+        let output = registry
+            .execute(
+                &ctx(),
+                "exec_command",
+                json!({ "command": "echo via-registry" }),
+            )
+            .await
+            .expect("execute");
+
+        assert!(output.content.contains("via-registry"));
+    }
+}

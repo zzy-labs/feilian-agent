@@ -6,8 +6,8 @@
 
 use serde_json::json;
 
+use crate::Result;
 use crate::types::{LlmRequest, Message, ProviderEvent};
-use crate::{Result, ToolCallAssembler};
 
 /// Serialize a request into the wire body.
 pub fn request_body(request: &LlmRequest) -> serde_json::Value {
@@ -90,7 +90,6 @@ fn message_to_wire(message: &Message) -> serde_json::Value {
 #[derive(Debug, Default)]
 pub struct ChatStreamDecoder {
     buffer: String,
-    assembler: ToolCallAssembler,
     finished: bool,
 }
 
@@ -109,11 +108,6 @@ impl ChatStreamDecoder {
             self.handle_line(&line, &mut events)?;
         }
         Ok(events)
-    }
-
-    /// Complete tool calls assembled from the deltas seen so far.
-    pub fn tool_calls(&self) -> Vec<crate::types::ToolCall> {
-        self.assembler.finish()
     }
 
     fn handle_line(&mut self, line: &str, events: &mut Vec<ProviderEvent>) -> Result<()> {
@@ -186,7 +180,6 @@ impl ChatStreamDecoder {
                     .and_then(|f| f.get("arguments"))
                     .and_then(serde_json::Value::as_str);
 
-                self.assembler.push(index, id, name, arguments);
                 events.push(ProviderEvent::ToolCallDelta {
                     index,
                     id: id.map(ToOwned::to_owned),
@@ -215,6 +208,7 @@ impl ChatStreamDecoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ToolCallAssembler;
     use crate::types::{Message, ToolDefinition};
 
     fn request() -> LlmRequest {
@@ -300,9 +294,21 @@ data: [DONE]\n";
         let chunk = b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"exec_command\",\"arguments\":\"{\\\"command\\\":\"}}]}}]}\n\
 data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"ls\\\"}\"}}]}}]}\n";
 
-        decoder.push(chunk).expect("decode");
+        let events = decoder.push(chunk).expect("decode");
 
-        let calls = decoder.tool_calls();
+        let mut assembler = ToolCallAssembler::default();
+        for event in events {
+            if let ProviderEvent::ToolCallDelta {
+                index,
+                id,
+                name,
+                arguments,
+            } = event
+            {
+                assembler.push(index, id.as_deref(), name.as_deref(), arguments.as_deref());
+            }
+        }
+        let calls = assembler.finish();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].id, "call_1");
         assert_eq!(calls[0].name, "exec_command");
