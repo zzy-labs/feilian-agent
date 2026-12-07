@@ -401,3 +401,143 @@ async fn im_rpc_persists_bindings_events_and_cursors_and_handles_missing_session
     let _ = server.await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+async fn spawn_two_shot_mock_llm() -> (
+    std::net::SocketAddr,
+    Arc<std::sync::Mutex<Vec<String>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    use tokio::io::AsyncReadExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock llm");
+    let addr = listener.local_addr().expect("addr");
+    let captured_bodies = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let handle = tokio::spawn({
+        let captured = Arc::clone(&captured_bodies);
+        async move {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.expect("accept");
+                let mut reader = BufReader::new(&mut stream);
+                let mut content_len = 0_usize;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).await.expect("hdr");
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = trimmed.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse::<usize>().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0_u8; content_len];
+                reader.read_exact(&mut body).await.expect("body");
+                captured
+                    .lock()
+                    .expect("cap")
+                    .push(String::from_utf8_lossy(&body).into_owned());
+                let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                    sse.len()
+                );
+                let inner = reader.into_inner();
+                inner.write_all(resp.as_bytes()).await.expect("write");
+                inner.flush().await.expect("flush");
+            }
+        }
+    });
+    (addr, captured_bodies, handle)
+}
+
+#[tokio::test]
+async fn injects_post_crash_issue_prompt_once_on_next_top_level_turn() {
+    let dir = std::env::temp_dir().join(format!("feilian-gw-crash-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+
+    feilian_config::diagnostics::record_crash(
+        &dir,
+        "daemon",
+        "router.rs:88",
+        "unexpected test panic",
+    )
+    .expect("record crash");
+
+    let (addr, captured_bodies, llm_task) = spawn_two_shot_mock_llm().await;
+
+    let mut model = test_model();
+    model.base_url = format!("http://{addr}");
+    model.home = Some(dir.clone());
+    let store = Arc::new(Store::open(dir.join("state.db")).expect("store"));
+    let gateway = Arc::new(Gateway::new(Arc::clone(&store), model, &dir));
+    let s1 = store
+        .create_session(NewSession {
+            title: "s1".to_owned(),
+            cwd: dir.display().to_string(),
+            provider: None,
+            model: None,
+            parent_id: None,
+        })
+        .expect("s1");
+    let s2 = store
+        .create_session(NewSession {
+            title: "s2".to_owned(),
+            cwd: dir.display().to_string(),
+            provider: None,
+            model: None,
+            parent_id: None,
+        })
+        .expect("s2");
+
+    let (client_stream, server_stream) = tokio::net::UnixStream::pair().expect("pair");
+    let server = tokio::spawn({
+        let gw = Arc::clone(&gateway);
+        async move { gw.handle(server_stream).await }
+    });
+    let (read_half, mut write_half) = client_stream.into_split();
+    let mut reader = BufReader::new(read_half);
+
+    for (sid, prompt) in [(&s1.id, "first msg"), (&s2.id, "second msg")] {
+        // `Turn` became `TurnStart` when the protocol grew steer/redirect; this test
+        // only needs "run a turn on this session".
+        let mut line = serde_json::to_string(&Request::TurnStart {
+            session_id: sid.clone(),
+            prompt: prompt.to_owned(),
+        })
+        .expect("ser");
+        line.push('\n');
+        write_half.write_all(line.as_bytes()).await.expect("req");
+        loop {
+            let mut out = String::new();
+            reader.read_line(&mut out).await.expect("resp");
+            let parsed: Response = serde_json::from_str(out.trim()).expect("parse");
+            if matches!(
+                parsed,
+                Response::TurnCompleted { .. } | Response::Error { .. }
+            ) {
+                break;
+            }
+        }
+    }
+
+    drop(write_half);
+    let _ = server.await;
+    let _ = llm_task.await;
+
+    let bodies = captured_bodies.lock().expect("cap");
+    assert_eq!(bodies.len(), 2);
+    assert!(bodies[0].contains(feilian_config::diagnostics::GITHUB_ISSUES_URL));
+    assert!(bodies[0].contains("router.rs:88"));
+    assert!(bodies[0].contains("first msg"));
+    assert!(!bodies[1].contains(feilian_config::diagnostics::GITHUB_ISSUES_URL));
+    assert!(bodies[1].contains("second msg"));
+    assert!(feilian_config::diagnostics::read_last_crash(&dir).is_some());
+    assert!(feilian_config::diagnostics::peek_pending_crash(&dir).is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

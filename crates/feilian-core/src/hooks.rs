@@ -223,7 +223,12 @@ impl HookRunner {
             Err(ExecError::NoSandbox) => Err(TurnError::Hook(
                 "no sandbox backend available to run lifecycle hook".to_owned(),
             )),
+            // A hook that cannot run is not worth failing the turn over, but a
+            // broken sandbox is: the hook would otherwise run unsandboxed.
             Err(ExecError::Io(_) | ExecError::Timeout(_)) => Ok(None),
+            Err(ExecError::SandboxSetup(reason)) => Err(TurnError::Hook(format!(
+                "sandbox setup failed while running a lifecycle hook: {reason}"
+            ))),
         }
     }
 }
