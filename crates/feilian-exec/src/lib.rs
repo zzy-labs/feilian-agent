@@ -105,6 +105,17 @@ pub enum ExecError {
     Timeout(Duration),
 }
 
+/// Environment a sandboxed command may inherit from the daemon.
+///
+/// Deliberately short: tools need to find binaries, home directory, locale and a
+/// terminal type. Everything else — API keys, tokens, cloud credentials, proxy
+/// passwords — stays out, because `env` is one command away from putting it in the
+/// transcript.
+const BASE_ENV: &[&str] = &[
+    "PATH", "HOME", "TMPDIR", "TMP", "TEMP", "SHELL", "USER", "LOGNAME", "LANG", "LC_ALL",
+    "LC_CTYPE", "TERM", "TZ", "PWD",
+];
+
 /// A fully resolved command line: the sandbox launcher plus the target command.
 pub(crate) struct SandboxedCommand {
     pub program: PathBuf,
@@ -136,6 +147,18 @@ async fn run_sandboxed_inner(
     let sandboxed = wrap_command(&request)?;
 
     let mut command = Command::new(&sandboxed.program);
+
+    // The child starts from a known environment, not ours. The daemon holds provider
+    // keys, bot tokens and whatever else the operator exported; inheriting them means a
+    // sandboxed `env` prints every secret without reading a file or touching the
+    // network. The reference implementation rebuilds the child environment for the
+    // same reason (`env_clear()` then an explicit list).
+    command.env_clear();
+    for name in BASE_ENV {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
 
     // bwrap reads its filter from a descriptor, so the program is written to a file
     // and moved onto fd 3 after fork. Applying it to ourselves would break bwrap:

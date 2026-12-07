@@ -332,6 +332,32 @@ async fn nested_user_namespaces_are_denied() {
     );
 }
 
+#[tokio::test]
+async fn the_daemon_environment_does_not_leak_into_the_sandbox() {
+    // The daemon holds provider keys and bot tokens. A child that inherits the
+    // environment prints every one of them with a single `env`, which needs no file
+    // access and no network — the cheapest exfiltration there is.
+    if !require_sandbox() {
+        return;
+    }
+    // Safety: set for this test process only; the sandbox must not see it.
+    unsafe { std::env::set_var("FEILIAN_LEAK_PROBE", "must-not-appear") };
+
+    let workspace = Workspace::new("env");
+    let output = run(&workspace, "env").await;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    let leaked = stdout.contains("FEILIAN_LEAK_PROBE");
+    unsafe { std::env::remove_var("FEILIAN_LEAK_PROBE") };
+
+    assert!(
+        !leaked,
+        "a sandboxed command inherited the daemon environment"
+    );
+    // The allowlisted basics must survive, or commands stop working.
+    assert!(stdout.contains("PATH="));
+}
+
 fn which(program: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
