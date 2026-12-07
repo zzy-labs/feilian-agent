@@ -354,6 +354,37 @@ impl Store {
         Ok(())
     }
 
+    /// Record that `from_seq..=to_seq` was replaced by `summary`.
+    pub fn append_compaction(
+        &self,
+        session_id: &str,
+        from_seq: i64,
+        to_seq: i64,
+        summary: &str,
+    ) -> Result<()> {
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT INTO compactions (id, session_id, from_seq, to_seq, summary, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![new_id(), session_id, from_seq, to_seq, summary, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// The newest compaction for a session, if any.
+    pub fn latest_compaction(&self, session_id: &str) -> Result<Option<(i64, String)>> {
+        let conn = self.conn()?;
+        let row = conn
+            .query_row(
+                "SELECT to_seq, summary FROM compactions
+                 WHERE session_id = ?1 ORDER BY to_seq DESC LIMIT 1",
+                [session_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(row)
+    }
+
     /// Append an event to the replay log and return its sequence number.
     pub fn append_event(&self, session_id: &str, payload: &str) -> Result<i64> {
         let conn = self.conn()?;

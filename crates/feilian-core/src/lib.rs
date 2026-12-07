@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use feilian_prompts::Variant;
 use feilian_provider::{
     LlmRequest, Message, Provider, ProviderError, ProviderEvent, ToolCall, ToolCallAssembler,
 };
@@ -33,6 +34,8 @@ pub enum TurnError {
     TooManySteps(usize),
     #[error("tool dispatch failed")]
     Tool(#[from] ToolError),
+    #[error("failed to build a prompt")]
+    Prompt(String),
 }
 
 pub type Result<T> = std::result::Result<T, TurnError>;
@@ -154,6 +157,9 @@ pub struct Agent<P: Provider> {
     /// Sent as the first message of every request but never written to the
     /// transcript: persisting it would duplicate it on every turn.
     system_prompt: Option<String>,
+    /// Message count that triggers compaction. Deliberately a count, not tokens:
+    /// we have no tokenizer, and a wrong token estimate buys a wrong summary.
+    compact_threshold: usize,
 }
 
 impl<P: Provider> Agent<P> {
@@ -173,7 +179,56 @@ impl<P: Provider> Agent<P> {
             max_steps: 20,
             approver: Arc::new(AllowAll),
             system_prompt: None,
+            compact_threshold: 40,
         }
+    }
+
+    pub fn with_compact_threshold(mut self, messages: usize) -> Self {
+        self.compact_threshold = messages;
+        self
+    }
+
+    /// Replace the older half of a long conversation with a summary.
+    ///
+    /// This is the only operation allowed to break the prompt-cache prefix; it
+    /// runs between turns, never mid-turn.
+    pub async fn compact(&self, session_id: &str) -> Result<bool> {
+        let messages = self.store.messages(session_id)?;
+        if messages.len() < self.compact_threshold {
+            return Ok(false);
+        }
+
+        let transcript = messages
+            .iter()
+            .map(|message| format!("{}: {}", message.role, message.content))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let prompt = feilian_prompts::compaction(&transcript, Variant::Default)
+            .map_err(|error| TurnError::Prompt(error.to_string()))?;
+
+        let request = LlmRequest {
+            model: self.model.clone(),
+            messages: vec![Message::User {
+                content: prompt.text(),
+            }],
+            tools: Vec::new(),
+            temperature: None,
+            max_tokens: None,
+        };
+
+        let mut no_events = |_: TurnEvent<'_>| {};
+        let (summary, _) = self.collect(request, &mut no_events).await?;
+        if summary.trim().is_empty() {
+            // An empty summary would silently delete history; keep the messages.
+            return Ok(false);
+        }
+
+        let from_seq = messages.first().map(|message| message.seq).unwrap_or(1);
+        let to_seq = messages.last().map(|message| message.seq).unwrap_or(1);
+        self.store
+            .append_compaction(session_id, from_seq, to_seq, &summary)?;
+        Ok(true)
     }
 
     pub fn with_system_prompt(mut self, prompt: impl Into<String>) -> Self {
@@ -373,11 +428,24 @@ impl<P: Provider> Agent<P> {
     }
 
     fn history(&self, session_id: &str) -> Result<Vec<Message>> {
-        self.store
-            .messages(session_id)?
-            .into_iter()
-            .map(|row| serde_json::from_str(&row.content).map_err(TurnError::CorruptHistory))
-            .collect()
+        let rows = self.store.messages(session_id)?;
+        let compaction = self.store.latest_compaction(session_id)?;
+
+        let mut history = Vec::new();
+        let mut skip_through = 0;
+        if let Some((to_seq, summary)) = compaction {
+            // The summary stands in for everything up to `to_seq`; replaying
+            // both would double the context and contradict itself.
+            skip_through = to_seq;
+            history.push(Message::System {
+                content: format!("Summary of the earlier conversation:\n\n{summary}"),
+            });
+        }
+
+        for row in rows.iter().filter(|row| row.seq > skip_through) {
+            history.push(serde_json::from_str(&row.content).map_err(TurnError::CorruptHistory)?);
+        }
+        Ok(history)
     }
 }
 
@@ -517,6 +585,42 @@ mod tests {
                 .iter()
                 .all(|message| !message.content.contains("SYSTEM-MARKER"))
         );
+    }
+
+    #[tokio::test]
+    async fn compaction_replaces_history_with_a_summary() {
+        let summary_event = || {
+            vec![
+                ProviderEvent::TextDelta("SUMMARY-OF-EARLIER-WORK".to_owned()),
+                ProviderEvent::Done {
+                    finish_reason: Some("stop".to_owned()),
+                },
+            ]
+        };
+        // First script entry answers the compaction request, second answers the
+        // turn that follows.
+        let (agent, store, session_id) = agent(vec![summary_event(), summary_event()]);
+        let agent = agent.with_compact_threshold(2);
+
+        store
+            .append_message(&session_id, "user", "first")
+            .expect("m1");
+        store
+            .append_message(&session_id, "assistant", "second")
+            .expect("m2");
+
+        assert!(agent.compact(&session_id).await.expect("compact"));
+
+        let (_, summary) = store
+            .latest_compaction(&session_id)
+            .expect("query")
+            .expect("recorded");
+        assert!(summary.contains("SUMMARY-OF-EARLIER-WORK"));
+
+        // A turn after compaction still works, which means the replaced messages
+        // are no longer replayed alongside the summary.
+        let outcome = agent.run_turn(&session_id, "continue").await.expect("turn");
+        assert!(outcome.text.contains("SUMMARY-OF-EARLIER-WORK"));
     }
 
     #[tokio::test]

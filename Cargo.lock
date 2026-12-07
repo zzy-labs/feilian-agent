@@ -317,6 +317,7 @@ dependencies = [
 name = "feilian-core"
 version = "0.1.0"
 dependencies = [
+ "feilian-prompts",
  "feilian-provider",
  "feilian-store",
  "feilian-tools",

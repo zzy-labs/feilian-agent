@@ -56,7 +56,11 @@ fn system_prompt_anthropic_variant() {
 
 #[test]
 fn compaction_prompt() {
-    let rendered = compaction(Variant::Default).expect("render");
+    let rendered = compaction(
+        "user: list the files\nassistant: running ls",
+        Variant::Default,
+    )
+    .expect("render");
     check("compaction.default.txt", &dump(&rendered));
 }
 

@@ -165,11 +165,14 @@ pub fn reviewer(tool: &str, arguments: &str, variant: Variant) -> Result<Rendere
 /// The transcript itself is passed as messages, not interpolated into this
 /// template: stuffing a conversation into a string defeats the point of a
 /// message-based API and makes the size unpredictable.
-pub fn compaction(variant: Variant) -> Result<Rendered> {
+pub fn compaction(transcript: &str, variant: Variant) -> Result<Rendered> {
+    let mut variables = HashMap::new();
+    variables.insert("transcript", transcript);
+
     Ok(Rendered {
         sections: vec![Section {
             name: "compaction",
-            text: render(&load("compaction", variant)?, &HashMap::new())?,
+            text: render(&load("compaction", variant)?, &variables)?,
             cacheable: true,
         }],
         variant,
@@ -449,10 +452,10 @@ mod tests {
 
     #[test]
     fn compaction_prompt_asks_for_paths_and_open_work() {
-        let rendered = compaction(Variant::Default).expect("render");
+        let rendered = compaction("user: hello", Variant::Default).expect("render");
         let text = rendered.text();
-        assert!(text.contains("file paths and command names exact"));
-        assert!(text.contains("still open"));
+        assert!(text.contains("user: hello"));
+        assert!(text.contains("All user messages"));
     }
 
     #[test]

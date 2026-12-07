@@ -10,6 +10,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+feilian-prompts.workspace = true
 feilian-provider.workspace = true
 feilian-store.workspace = true
 feilian-tools.workspace = true
