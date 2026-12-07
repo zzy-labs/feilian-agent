@@ -19,11 +19,21 @@ impl Tool for Memory {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "memory".to_owned(),
-            description: "Save or remove a short note that a future conversation will need: \
-                          who the user is, how they like to work, a durable preference. \
-                          Check the notes you already have before adding one, and update the \
-                          existing entry instead of duplicating it. Keep each note to one line. \
-                          Do not save anything only useful in this conversation."
+            // Wording follows Claude Code's memory guidance ("How to save
+            // memories"), adapted from files to key/value entries.
+            description: "Save or remove a memory: a short note a future conversation will \
+                          need for a complete picture of who the user is, how they like to \
+                          collaborate with you, what behaviours to avoid or repeat, and the \
+                          context behind their work.\n\n\
+                          How to save memories:\n\
+                          - Organize memory semantically by topic, not chronologically.\n\
+                          - Update or remove memories that turn out to be wrong or outdated.\n\
+                          - Do not write duplicate memories. First check if there is an \
+                          existing memory you can update before writing a new one.\n\
+                          - If the user asks you to remember something, save it immediately. \
+                          If they ask you to forget something, find and remove the entry.\n\
+                          - Do not save what is only useful in the current conversation: \
+                          that belongs in the plan or the task list."
                 .to_owned(),
             parameters: json!({
                 "type": "object",

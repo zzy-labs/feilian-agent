@@ -18,9 +18,23 @@ impl Tool for SkillView {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "skill_view".to_owned(),
-            description: "Load the full instructions of a skill listed in your skills index. \
-                          Use it when a skill applies to the task at hand; the body is not in \
-                          your context until you ask for it."
+            // Wording follows Claude Code's SkillTool prompt.
+            description: "Execute a skill within the main conversation.\n\n\
+                          When users ask you to perform tasks, check if any of the available \
+                          skills match. Skills provide specialized capabilities and domain \
+                          knowledge.\n\n\
+                          How to invoke:\n\
+                          - Use this tool with the skill name. Omit arguments when the skill \
+                          takes none.\n\
+                          - Use the fully qualified name when the index shows one.\n\n\
+                          Important:\n\
+                          - Available skills are listed in your skills index.\n\
+                          - When a skill matches the user's request, this is a BLOCKING \
+                          REQUIREMENT: invoke this tool BEFORE generating any other response \
+                          about the task.\n\
+                          - NEVER mention a skill without actually calling this tool.\n\
+                          - Do not invoke a skill that is already running.\n\
+                          - A skill never overrides the environment rules."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
