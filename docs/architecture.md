@@ -336,3 +336,49 @@ second-class — it is not the surface the product is designed around.
 Dial-out adapters (§14). Approvals arrive as cards with buttons; a message that needs a decision
 never silently waits.
 
+## 16. Security model
+
+1. Sandbox denies network by default; default policy is `workspace-write`.
+2. Secrets in the OS keychain (`keyring` crate); `.env` only as a fallback.
+3. UDS permissions `0600` plus peer credential checks (`SO_PEERCRED` / `LOCAL_PEERCRED`).
+4. **The web chat is the only inbound surface.** IM adapters dial out; the daemon never listens for
+   them. The web listener therefore needs its own auth (a token issued at first run, stored like a
+   secret) and must refuse to start without one.
+5. Memory and skill writes pass a threat scan before landing.
+6. Unattended sessions never use interactive approval (§7.2).
+7. Telemetry off by default and opt-in only.
+
+## 17. Milestones
+
+Order follows the product: the IM door is the reason the project exists.
+
+| Stage | Contents | Acceptance |
+|---|---|---|
+| **M0–M2** ✅ | Sandbox, store, provider, turn loop, tools, approval, prompts, TUI, memory notes, compaction | Done; verified on both platforms and against live models |
+| **M3** 🟡 | Subagents (`delegate_task`), multi-client broadcast | Two clients watch one session; a child agent returns a summary |
+| **M4** | **Feishu adapter over a long connection**: message → turn → tools → streamed reply → card approval | A conversation in Feishu completes a task with a tool call, and a destructive command waits for a card tap |
+| **M5** | Telegram adapter | The same adapter trait carries a second platform without special cases |
+| **M6** | Web chat + auth | A browser session joins a conversation the TUI started |
+| **M7** | cron delivery | A scheduled task runs unattended and posts its result to IM |
+| **M8** | Memory depth: session search tool, user profile, curation | Curation actions appear in the transcript; an archived note can be restored |
+
+## 18. Risks
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| codex is a git dependency at `0.0.0` with no semver | Upgrades break us | Pin `rev` + `Cargo.lock`; `feilian-exec` is the isolation layer, swap to our own sandbox if needed |
+| Heavy build (1,519 packages); linux-box has 3GB | Slow Linux iteration | `-j1` + `lld`; develop on macOS, run integration tests on linux-box; add RAM if needed |
+| Linux needs `bwrap` and user namespaces | Unusable on some distros | Startup self-check with an explicit error; never degrade silently |
+| macOS `sandbox-exec` may eventually be removed by Apple | Sandbox lost | Contained inside `feilian-exec`; fallback to EndpointSecurity/containers |
+| Chinese IM platforms are semi-open/private protocols | High adapter cost | Prefer official Bot/Webhook/Stream modes; personal WeChat excluded |
+| Publicly exposed daemon | Auth bypass | UDS only by default; remote requires explicit opt-in + token |
+
+## 19. Open items
+
+Decided on 2026-12-07: D1–D9 (§2).
+
+Not blocking M2:
+
+- **i18n**: public product may need zh-CN / en. Hermes' five-level fallback is a cautionary tale;
+  at most two locales.
+- **Telemetry**: off by default is non-negotiable; whether to offer opt-in anonymous metrics is open.
