@@ -376,6 +376,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "feilian-skills"
+version = "0.1.0"
+dependencies = [
+ "feilian-store",
+ "thiserror",
+]
+
+[[package]]
 name = "feilian-store"
 version = "0.1.0"
 dependencies = [

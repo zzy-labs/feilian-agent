@@ -25,6 +25,8 @@ LAYERS = {
     "feilian-approval": 0,
     # Prompt templates: files plus substitution, no internal dependencies.
     "feilian-prompts": 0,
+    # Skill discovery: reads the filesystem and indexes into the store.
+    "feilian-skills": 1,
     "feilian-exec": 0,
     # Capability layer built on the foundations.
     "feilian-skills": 1,
