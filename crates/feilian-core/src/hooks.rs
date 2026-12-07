@@ -217,6 +217,8 @@ impl HookRunner {
             cwd: self.workspace.clone(),
             env: HashMap::new(),
             timeout: Duration::from_secs(timeout_secs),
+            // A lifecycle hook is local bookkeeping; it has no business on the network.
+            network: false,
         };
         match run_sandboxed_with_stdin(request, &stdin_bytes).await {
             Ok(out) => Ok(Some(out)),

@@ -42,7 +42,13 @@ const ABSOLUTE: &[&str] = &["/Library/Keychains"];
 /// Paths that do not exist are dropped: masking a missing path is noise, and on
 /// macOS a deny rule for a path that appears later would silently start blocking
 /// something unrelated.
-pub fn secret_paths() -> Vec<PathBuf> {
+/// Secret paths to mask, given whether the sandbox has network access.
+///
+/// `~/.ssh` is the exception: with the network enabled the whole point is `ssh`,
+/// `git push` and `git clone`, and an unusable key makes the opt-in useless. The
+/// keys stay masked while the sandbox has no network, where nothing could reach out
+/// with them anyway.
+pub fn secret_paths_with(network: bool) -> Vec<PathBuf> {
     let mut paths = Vec::new();
 
     let mut consider = |candidate: PathBuf| {
@@ -54,6 +60,9 @@ pub fn secret_paths() -> Vec<PathBuf> {
 
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
         for relative in UNDER_HOME {
+            if network && *relative == ".ssh" {
+                continue;
+            }
             consider(home.join(relative));
         }
     }
@@ -72,7 +81,7 @@ mod tests {
     fn only_existing_paths_are_returned() {
         // The set depends on the machine, so the assertion is the invariant rather
         // than a count: everything returned exists and nothing is a duplicate.
-        let paths = secret_paths();
+        let paths = secret_paths_with(false);
         assert!(paths.iter().all(|path| path.exists()));
         let mut unique = paths.clone();
         unique.sort();

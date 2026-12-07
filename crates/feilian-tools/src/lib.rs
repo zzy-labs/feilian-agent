@@ -77,6 +77,9 @@ pub struct ToolContext {
     pub skills_dir: Option<PathBuf>,
     /// Character and line limits enforced on persistent memory writes.
     pub memory_budgets: feilian_memory::MemoryBudgets,
+    /// Whether sandboxed commands may reach the network. Comes from configuration,
+    /// never from tool arguments.
+    pub network: bool,
     /// Current nesting depth (`0` for root sessions).
     pub subagent_depth: u8,
     /// Optional runner used by `delegate_task`.
@@ -107,6 +110,7 @@ impl ToolContext {
             memory_dir: None,
             skills_dir: None,
             memory_budgets: feilian_memory::MemoryBudgets::default(),
+            network: false,
             subagent_depth: 0,
             subagent_runner: None,
         }

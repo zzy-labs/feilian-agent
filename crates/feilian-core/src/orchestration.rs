@@ -71,6 +71,8 @@ pub(crate) struct BatchConfig {
     pub hooks: HookRunner,
     pub subagent_depth: u8,
     pub subagent_runner: Option<Arc<dyn SubagentRunner>>,
+    /// Whether sandboxed commands may reach the network (configuration, not the model).
+    pub network: bool,
 }
 
 /// Execute all `calls` for one model step using concurrent read-only batches
@@ -298,6 +300,7 @@ fn build_tool_context(cfg: &BatchConfig) -> ToolContext {
         http_client: cfg.http_client.clone(),
         search_endpoint: cfg.search_endpoint.clone(),
         search_api_key: cfg.search_api_key.clone(),
+        network: cfg.network,
         memory_dir: cfg.memory_dir.clone(),
         skills_dir: cfg.skills_dir.clone(),
         memory_budgets: cfg.memory_budgets,

@@ -24,7 +24,7 @@ pub(crate) fn wrap(request: &ExecRequest) -> Result<SandboxedCommand, ExecError>
     // Resolve symlinks so `/tmp` and `/private/tmp` cannot disagree between the
     // profile and the process's own view of the filesystem.
     let workspace = std::fs::canonicalize(&request.cwd)?;
-    let profile = build_profile(&workspace);
+    let profile = build_profile(&workspace, request.network);
 
     let mut args = Vec::with_capacity(request.args.len() + 3);
     args.push(OsString::from("-p"));
@@ -38,7 +38,7 @@ pub(crate) fn wrap(request: &ExecRequest) -> Result<SandboxedCommand, ExecError>
     })
 }
 
-fn build_profile(workspace: &Path) -> String {
+fn build_profile(workspace: &Path, network: bool) -> String {
     let mut writable = vec![
         workspace.to_path_buf(),
         PathBuf::from("/private/tmp"),
@@ -57,7 +57,7 @@ fn build_profile(workspace: &Path) -> String {
 
     // Credential stores stay unreadable even though reads are otherwise open.
     // Seatbelt is last-match-wins, so these denies must come after the allow.
-    let secret_rules = crate::secrets::secret_paths()
+    let secret_rules = crate::secrets::secret_paths_with(network)
         .iter()
         .map(|path| format!("(subpath \"{}\")", sbpl_escape(path)))
         .collect::<Vec<_>>()
@@ -86,8 +86,20 @@ fn build_profile(workspace: &Path) -> String {
     (literal "/dev/stdout")
     (literal "/dev/stderr")
     (subpath "/dev/fd"))
-{secret_block}"#,
+{secret_block}{network_block}"#,
         base = include_str!("seatbelt_base.sbpl"),
+        network_block = if network {
+            // Opt-in only: `ssh`, `git push` and package installers need sockets.
+            // The socket allowance is ours: the reference injects its own upstream
+            // rules, and its network file carries only the mach services and sysctls
+            // that TLS and DNS need.
+            format!(
+                "\n(allow network-outbound)\n(allow network-inbound)\n{}",
+                include_str!("seatbelt_network.sbpl")
+            )
+        } else {
+            String::new()
+        },
     )
 }
 #[cfg(test)]
@@ -96,7 +108,7 @@ mod tests {
 
     #[test]
     fn profile_allows_writes_only_under_granted_roots() {
-        let profile = build_profile(Path::new("/Users/example/project"));
+        let profile = build_profile(Path::new("/Users/example/project"), false);
         assert!(profile.contains("(deny default)"));
         assert!(profile.contains("(subpath \"/Users/example/project\")"));
         assert!(!profile.contains("network-outbound"));
@@ -104,7 +116,7 @@ mod tests {
 
     #[test]
     fn secret_paths_are_denied_after_the_read_allowance() {
-        let profile = build_profile(Path::new("/Users/example/project"));
+        let profile = build_profile(Path::new("/Users/example/project"), false);
         let allow = profile.find("(allow file-read*)").expect("read allowance");
         let deny = profile
             .find("(deny file-read*")

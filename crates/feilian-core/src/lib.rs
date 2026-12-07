@@ -173,6 +173,8 @@ pub struct Agent<P: Provider> {
     control: Arc<TurnControl>,
     subagent_depth: u8,
     subagent_runner: Option<Arc<dyn SubagentRunner>>,
+    /// Whether sandboxed commands may reach the network.
+    network: bool,
 }
 
 impl<P: Provider> Agent<P> {
@@ -216,6 +218,7 @@ impl<P: Provider> Agent<P> {
             control: Arc::new(TurnControl::new()),
             subagent_depth: 0,
             subagent_runner: None,
+            network: false,
         }
     }
 
@@ -280,6 +283,13 @@ impl<P: Provider> Agent<P> {
 
     pub fn with_turn_control(mut self, control: Arc<TurnControl>) -> Self {
         self.control = control;
+        self
+    }
+
+    /// Allow sandboxed commands to reach the network. Configuration decides this;
+    /// nothing a model emits can turn it on.
+    pub fn with_network(mut self, network: bool) -> Self {
+        self.network = network;
         self
     }
 
@@ -436,6 +446,7 @@ impl<P: Provider> Agent<P> {
             }
 
             let batch_cfg = BatchConfig {
+                network: self.network,
                 workspace: self.workspace.clone(),
                 session_id: session_id.to_owned(),
                 store: Arc::clone(&self.store),

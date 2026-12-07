@@ -71,6 +71,12 @@ pub struct ExecRequest {
     /// Hard deadline. A command that exceeds it is killed, not waited on:
     /// an agent that blocks forever on one call has lost the session.
     pub timeout: Duration,
+    /// Whether the command may use the host's network stack.
+    ///
+    /// Off by default, and never decided by the model: `git push`, `ssh` and an
+    /// installer all need the network, while nothing a coding agent does casually
+    /// does. The switch comes from configuration.
+    pub network: bool,
 }
 
 /// Result of a sandboxed command.
@@ -252,6 +258,7 @@ mod tests {
             cwd: workspace.path().to_path_buf(),
             env: HashMap::new(),
             timeout: Duration::from_secs(30),
+            network: false,
         })
         .await
         .expect("echo should run");
@@ -269,6 +276,7 @@ mod tests {
             cwd: workspace.path().to_path_buf(),
             env: HashMap::new(),
             timeout: Duration::from_secs(30),
+            network: false,
         })
         .await
         .expect("shell should run");
@@ -299,6 +307,7 @@ mod tests {
             cwd: workspace.path().to_path_buf(),
             env: HashMap::new(),
             timeout: Duration::from_secs(30),
+            network: false,
         })
         .await;
 
@@ -363,6 +372,7 @@ mod tests {
             cwd: workspace.path().to_path_buf(),
             env: HashMap::new(),
             timeout: Duration::from_secs(30),
+            network: false,
         }));
 
         // Poll until the child has announced itself, then cancel.
@@ -418,6 +428,7 @@ mod tests {
             cwd: workspace.path().to_path_buf(),
             env: HashMap::new(),
             timeout: Duration::from_millis(300),
+            network: false,
         })
         .await;
 
@@ -448,6 +459,7 @@ mod tests {
                 cwd: dir.path().to_path_buf(),
                 env: HashMap::new(),
                 timeout: Duration::from_secs(5),
+                network: false,
             },
             br#"{"hello":"world"}"#,
         )

@@ -195,6 +195,9 @@ impl Gateway {
             workspace,
             self.model.model.clone(),
         )
+        .with_network(feilian_config::sandbox_network(
+            &feilian_config::feilian_home(),
+        ))
         .with_max_steps(self.model.max_steps)
         .with_compact_threshold(self.model.compact_trigger_messages)
         .with_compaction_budget(

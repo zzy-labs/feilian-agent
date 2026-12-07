@@ -142,6 +142,16 @@ pub fn builtin_provider(name: &str) -> Option<ProviderDefaults> {
     }
 }
 
+/// `[sandbox]` — how much the sandbox grants. Nothing here comes from the model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SandboxSection {
+    /// Let sandboxed commands use the host network. Off by default: a coding agent
+    /// rarely needs it, and `ssh`, `curl` and package installers are exactly the
+    /// paths that turn a prompt injection into an exfiltration.
+    #[serde(default)]
+    pub network: bool,
+}
+
 /// On-disk `config.toml` representation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct FileConfig {
@@ -165,6 +175,8 @@ pub struct FileConfig {
     pub hooks: HooksSection,
     #[serde(default)]
     pub im: ImSection,
+    #[serde(default)]
+    pub sandbox: SandboxSection,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -295,6 +307,13 @@ pub fn persona_path() -> PathBuf {
 ///
 /// A missing file must stay the quiet default: an agent with no persona is the
 /// normal case, not an error worth failing a turn over.
+/// Whether sandboxed commands may reach the network, from `[sandbox] network`.
+pub fn sandbox_network(home: &std::path::Path) -> bool {
+    load_file_config(home)
+        .map(|cfg| cfg.sandbox.network)
+        .unwrap_or(false)
+}
+
 pub fn read_persona() -> Option<String> {
     let text = std::fs::read_to_string(persona_path()).ok()?;
     if text.trim().is_empty() {

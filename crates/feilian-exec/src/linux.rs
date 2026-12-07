@@ -35,7 +35,7 @@ pub(crate) fn wrap(request: &ExecRequest) -> Result<SandboxedCommand, ExecError>
     // Credential stores are masked with an empty filesystem over them: reads are
     // otherwise open, and a command that prints a key puts it in the transcript,
     // which then travels to the model provider.
-    for secret in crate::secrets::secret_paths() {
+    for secret in crate::secrets::secret_paths_with(request.network) {
         if secret.is_dir() {
             args.push("--tmpfs".into());
         } else {
@@ -49,13 +49,13 @@ pub(crate) fn wrap(request: &ExecRequest) -> Result<SandboxedCommand, ExecError>
     args.push("--bind".into());
     args.push(workspace.clone().into_os_string());
     args.push(workspace.into_os_string());
-    for flag in [
-        "--unshare-net",
-        "--unshare-pid",
-        "--die-with-parent",
-        "--new-session",
-    ] {
+    for flag in ["--unshare-pid", "--die-with-parent", "--new-session"] {
         args.push(flag.into());
+    }
+    // The network namespace is the only part that is optional: everything else
+    // (read-only root, writable workspace, fresh /tmp) stays on either way.
+    if !request.network {
+        args.push("--unshare-net".into());
     }
 
     // The syscall filter travels as a descriptor: bwrap applies it to the child, and
@@ -126,6 +126,7 @@ mod tests {
             cwd: std::env::temp_dir(),
             env: Default::default(),
             timeout: std::time::Duration::from_secs(30),
+            network: false,
         };
 
         // Skip when bwrap is not installed: the point is the argument shape, and

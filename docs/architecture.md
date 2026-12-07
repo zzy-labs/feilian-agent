@@ -352,7 +352,10 @@ never silently waits.
 
 ## 16. Security model
 
-1. Sandbox denies network by default; default policy is `workspace-write`.
+1. Sandbox denies network by default; default policy is `workspace-write`. `[sandbox] network = true`
+   opts in, which `ssh`, `git push` and installers need; with it on, `~/.ssh` stops being masked,
+   because a masked key makes the opt-in useless. The reference implementation's network policy file
+   supplies the mach services TLS and DNS need (`trustd`, `SecurityServer`, DNS configuration).
    **Credential stores are masked inside it** (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`,
    `~/.config/gh`, `~/.docker/config.json`, `~/.feilian/secrets.env`, system keychains). Reads are
    otherwise open, because narrowing readable roots breaks ordinary work; a command that prints a

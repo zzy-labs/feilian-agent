@@ -80,6 +80,7 @@ impl Tool for ExecCommand {
                 cwd: ctx.workspace.clone(),
                 env: HashMap::new(),
                 timeout,
+                network: ctx.network,
             };
 
             match run_sandboxed(request).await {

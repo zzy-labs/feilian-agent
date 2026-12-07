@@ -50,6 +50,8 @@ fn request(workspace: &Workspace, script: &str) -> ExecRequest {
         cwd: workspace.path().to_path_buf(),
         env: Default::default(),
         timeout: Duration::from_secs(10),
+        // The escape suite runs with the default posture: no network.
+        network: false,
     }
 }
 
