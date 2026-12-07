@@ -90,6 +90,11 @@ impl Policy {
             "read_file" | "search_files" | "session_search" | "skills_list" | "skill_view"
             | "update_plan" => Decision::Allow,
 
+            // Memory writes go to our own database, not the host filesystem, and
+            // are bounded by the schema. Requiring approval for every note would
+            // make the agent unable to remember anything.
+            "memory" => Decision::Allow,
+
             "exec_command" => {
                 let command = arguments
                     .get("command")
@@ -208,6 +213,22 @@ mod tests {
         assert_eq!(
             Policy::new().evaluate("mystery_tool", &json!({})),
             Decision::Review
+        );
+    }
+
+    #[test]
+    fn internal_bookkeeping_tools_do_not_need_a_human() {
+        let policy = Policy::new();
+        assert_eq!(
+            policy.evaluate(
+                "memory",
+                &json!({"action": "set", "scope": "user", "key": "editor"})
+            ),
+            Decision::Allow
+        );
+        assert_eq!(
+            policy.evaluate("skill_view", &json!({"name": "deploy"})),
+            Decision::Allow
         );
     }
 
