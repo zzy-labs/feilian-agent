@@ -19,7 +19,17 @@ pub(crate) fn wrap(request: &ExecRequest) -> Result<SandboxedCommand, ExecError>
 
     // Read-only root first, then the writable overrides on top of it. Order
     // matters: later mounts win.
-    for flag in ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"] {
+    for flag in [
+        "--ro-bind",
+        "/",
+        "/",
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+        "--tmpfs",
+        "/tmp",
+    ] {
         args.push(flag.into());
     }
     args.push("--bind".into());
