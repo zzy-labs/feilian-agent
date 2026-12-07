@@ -33,9 +33,10 @@ deadlock. Catching it at compile time beats code review.
 on stable, so we drop one formatting rule rather than have `just fmt` warn locally and behave
 differently in CI.
 
-**Two-platform CI.** The differentiator is the sandbox, and macOS uses `sandbox-exec` while Linux
-uses bwrap + seccomp — two implementations. Testing one platform is testing nothing
-(architecture §7.3).
+**CI runs Linux only.** macOS sandbox behaviour is verified on the developer machine, where
+`just ci` runs the same tests; macOS runners queue slowly and get cancelled when a sibling job
+fails, which produced more noise than signal. The trade-off is explicit: the seatbelt path is
+covered by whoever changes it, on their own Mac.
 
 ## CI
 

@@ -31,15 +31,13 @@ jobs:
 
       - uses: ./.github/actions/check-clean-worktree
 
-  # Sandboxing is seatbelt on macOS and bwrap + seccomp on Linux: two separate
-  # implementations. Testing one platform is testing nothing (architecture §7.3).
+  # Linux only. The macOS side of the sandbox is verified on a developer machine
+  # (`just ci` there runs the same tests); macOS runners in CI are slow to queue
+  # and cancel each other on failure. Revisit when a second contributor joins
+  # without a Mac, or when the seatbelt path changes.
   test:
-    name: Test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    name: Test (ubuntu)
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2

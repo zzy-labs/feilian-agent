@@ -68,6 +68,19 @@ pub struct Message {
     pub created_at: i64,
 }
 
+/// A skill as the index sees it. The body lives on disk; this is metadata so the
+/// daemon can list, filter, and inject without walking the filesystem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillRecord {
+    pub name: String,
+    pub path: String,
+    pub description: String,
+    /// Raw YAML frontmatter, kept verbatim: unknown keys belong to the author.
+    pub frontmatter: String,
+    pub enabled: bool,
+    pub updated_at: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchHit {
     pub session_id: String,
@@ -237,6 +250,110 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Insert or update a skill row. Re-scanning a directory must be idempotent.
+    pub fn upsert_skill(
+        &self,
+        name: &str,
+        path: &str,
+        description: &str,
+        frontmatter: &str,
+    ) -> Result<()> {
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT INTO skills (name, path, description, frontmatter, enabled, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 1, ?5)
+             ON CONFLICT(name) DO UPDATE SET
+                 path = excluded.path,
+                 description = excluded.description,
+                 frontmatter = excluded.frontmatter,
+                 updated_at = excluded.updated_at",
+            params![name, path, description, frontmatter, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    pub fn skill(&self, name: &str) -> Result<Option<SkillRecord>> {
+        let conn = self.conn()?;
+        let skill = conn
+            .query_row(
+                "SELECT name, path, description, frontmatter, enabled, updated_at
+                 FROM skills WHERE name = ?1",
+                [name],
+                row_to_skill,
+            )
+            .optional()?;
+        Ok(skill)
+    }
+
+    /// Skills by name. `enabled_only` is the normal path: a disabled skill must
+    /// not be offered to the model.
+    pub fn list_skills(&self, enabled_only: bool) -> Result<Vec<SkillRecord>> {
+        let conn = self.conn()?;
+        let sql = if enabled_only {
+            "SELECT name, path, description, frontmatter, enabled, updated_at
+             FROM skills WHERE enabled = 1 ORDER BY name"
+        } else {
+            "SELECT name, path, description, frontmatter, enabled, updated_at
+             FROM skills ORDER BY name"
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map([], row_to_skill)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn set_skill_enabled(&self, name: &str, enabled: bool) -> Result<()> {
+        let conn = self.conn()?;
+        conn.execute(
+            "UPDATE skills SET enabled = ?1, updated_at = ?2 WHERE name = ?3",
+            params![i64::from(enabled), now_ms(), name],
+        )?;
+        Ok(())
+    }
+
+    /// Write a memory entry. `scope` separates what the model knows about the
+    /// user (`user`) from what it learned about the work (`memory`).
+    pub fn set_memory(&self, scope: &str, key: &str, content: &str) -> Result<()> {
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT INTO memories (scope, key, content, updated_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(scope, key) DO UPDATE SET
+                 content = excluded.content,
+                 updated_at = excluded.updated_at",
+            params![scope, key, content, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    pub fn memory(&self, scope: &str, key: &str) -> Result<Option<String>> {
+        let conn = self.conn()?;
+        let content = conn
+            .query_row(
+                "SELECT content FROM memories WHERE scope = ?1 AND key = ?2",
+                params![scope, key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(content)
+    }
+
+    /// All entries of a scope, ordered by key so the injected block is stable.
+    pub fn memories(&self, scope: &str) -> Result<Vec<(String, String)>> {
+        let conn = self.conn()?;
+        let mut stmt =
+            conn.prepare("SELECT key, content FROM memories WHERE scope = ?1 ORDER BY key")?;
+        let rows = stmt.query_map([scope], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn remove_memory(&self, scope: &str, key: &str) -> Result<()> {
+        let conn = self.conn()?;
+        conn.execute(
+            "DELETE FROM memories WHERE scope = ?1 AND key = ?2",
+            params![scope, key],
+        )?;
+        Ok(())
+    }
+
     /// Append an event to the replay log and return its sequence number.
     pub fn append_event(&self, session_id: &str, payload: &str) -> Result<i64> {
         let conn = self.conn()?;
@@ -307,6 +424,17 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         archived: row.get::<_, i64>(6)? != 0,
         created_at: row.get(7)?,
         updated_at: row.get(8)?,
+    })
+}
+
+fn row_to_skill(row: &rusqlite::Row<'_>) -> rusqlite::Result<SkillRecord> {
+    Ok(SkillRecord {
+        name: row.get(0)?,
+        path: row.get(1)?,
+        description: row.get(2)?,
+        frontmatter: row.get(3)?,
+        enabled: row.get::<_, i64>(4)? != 0,
+        updated_at: row.get(5)?,
     })
 }
 
@@ -422,6 +550,93 @@ mod tests {
         let messages = store.messages(&session_id).expect("messages");
         assert_eq!(messages.len(), 1);
         assert_eq!(store.search("restart", 10).expect("search").len(), 1);
+    }
+
+    #[test]
+    fn skills_round_trip_and_rescan_is_idempotent() {
+        let store = Store::open_in_memory().expect("store");
+        store
+            .upsert_skill(
+                "deploy",
+                "/skills/deploy/SKILL.md",
+                "Ship the service",
+                "name: deploy",
+            )
+            .expect("upsert");
+
+        // A second scan of the same directory must update, not duplicate.
+        store
+            .upsert_skill(
+                "deploy",
+                "/skills/deploy/SKILL.md",
+                "Ship the service faster",
+                "name: deploy",
+            )
+            .expect("upsert again");
+
+        let skills = store.list_skills(true).expect("list");
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].description, "Ship the service faster");
+    }
+
+    #[test]
+    fn disabled_skills_are_hidden_from_the_model() {
+        let store = Store::open_in_memory().expect("store");
+        store.upsert_skill("a", "/a", "first", "").expect("a");
+        store.upsert_skill("b", "/b", "second", "").expect("b");
+        store.set_skill_enabled("b", false).expect("disable");
+
+        let enabled = store.list_skills(true).expect("enabled");
+        assert_eq!(enabled.len(), 1);
+        assert_eq!(enabled[0].name, "a");
+        assert_eq!(store.list_skills(false).expect("all").len(), 2);
+    }
+
+    #[test]
+    fn memories_are_scoped_and_removable() {
+        let store = Store::open_in_memory().expect("store");
+        store.set_memory("user", "editor", "neovim").expect("set");
+        store
+            .set_memory("user", "timezone", "Asia/Taipei")
+            .expect("set");
+        store
+            .set_memory("memory", "editor", "not the user")
+            .expect("set");
+
+        let user = store.memories("user").expect("list");
+        assert_eq!(user.len(), 2);
+        assert_eq!(user[0].0, "editor", "entries are ordered by key");
+        assert_eq!(
+            store.memory("memory", "editor").expect("get").as_deref(),
+            Some("not the user"),
+            "scopes must not bleed into each other"
+        );
+
+        store.remove_memory("user", "editor").expect("remove");
+        assert_eq!(store.memory("user", "editor").expect("get"), None);
+    }
+
+    #[test]
+    fn skills_and_memories_survive_a_restart() {
+        let dir = tempdir::TempDir::new("feilian-store");
+        let path = dir.path().join("state.db");
+
+        {
+            let store = Store::open(&path).expect("open");
+            store
+                .upsert_skill("deploy", "/s", "Ship it", "")
+                .expect("skill");
+            store
+                .set_memory("user", "editor", "neovim")
+                .expect("memory");
+        }
+
+        let store = Store::open(&path).expect("reopen");
+        assert_eq!(store.list_skills(true).expect("skills").len(), 1);
+        assert_eq!(
+            store.memory("user", "editor").expect("memory").as_deref(),
+            Some("neovim")
+        );
     }
 
     #[test]
