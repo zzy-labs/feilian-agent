@@ -572,6 +572,11 @@ impl Gateway {
             }
         };
 
+        let compact_after = std::env::var("FEILIAN_COMPACT_AFTER")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(40);
+
         let agent = Agent::new(
             ChatCompletionsClient::new(&self.model.base_url, &self.model.api_key),
             ToolRegistry::with_builtins(),
@@ -579,6 +584,7 @@ impl Gateway {
             self.workspace.clone(),
             self.model.model.clone(),
         )
+        .with_compact_threshold(compact_after)
         .with_system_prompt(system_prompt)
         .with_approver(Arc::new(ClientApprover {
             policy: Policy::new(),
@@ -592,6 +598,12 @@ impl Gateway {
                 .and_then(|modes| modes.get(session_id).copied())
                 .unwrap_or(ApprovalMode::Default),
         }));
+
+        // Compaction runs between turns, before the new input is appended: it is
+        // the only operation allowed to break the prompt-cache prefix.
+        if let Err(error) = agent.compact(session_id).await {
+            eprintln!("compaction failed for {session_id}: {error}");
+        }
 
         let (tx, mut rx) = mpsc::unbounded_channel::<ServerEvent>();
         let sink = move |event: TurnEvent<'_>| {
