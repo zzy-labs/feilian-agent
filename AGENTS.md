@@ -1,94 +1,179 @@
 # AGENTS.md
 
-Working agreement for AI agents and humans in this repository.
-**Only rules that actually get violated** — no vision statements.
+Working agreement for humans and AI agents in this repository.
+Every rule here exists because something goes wrong without it. Keep it that way: no vision
+statements, no rules nobody can violate.
+
+Deeper material lives in `docs/`; this file is the short version that must stay true.
 
 ## What this is
 
-Feilian Agent: a local AI agent for macOS and Linux, written in Rust.
-Architecture lives in `docs/architecture.md`; research notes in `docs/research/`.
-Execution and sandboxing reuse codex's foundation crates; the agent loop is ours.
+Feilian Agent: a local AI agent for macOS and Linux, written in Rust, shipped as a single binary.
+`feilian serve` runs the daemon (the session authority); `feilian` is the thin client. Code
+execution and sandboxing reuse foundation crates from codex; the agent loop is ours.
+
+- Architecture and decisions: `docs/architecture.md`
+- Research that drove those decisions: `docs/research/`
+- Toolchain rationale: `docs/toolchain.md`
 
 ## Invariants
 
-Breaking any of these requires an explicit callout in the PR and reviewer agreement:
+Breaking one of these requires an explicit callout in the PR description and reviewer agreement.
 
-1. **The prompt-cache prefix is sacred.** Apart from context compaction, anything that mutates
-   history, the tool set, or the system prompt mid-conversation must be deferred to the next
-   session. Every tool ships in every request's `tools[]`; justify the cost before adding one.
-2. **Keep the core narrow.** New capability should arrive as a CLI command + skill, or as a
-   separate crate — not as another core tool. Cap: 15 core tools during M0.
+1. **The prompt-cache prefix is sacred.** Apart from context compaction, nothing may mutate
+   history, the tool set, or the system prompt mid-conversation — defer it to the next session.
+   Every tool ships in every request's `tools[]`, so a new core tool costs tokens forever.
+2. **The core is narrow.** New capability arrives as a CLI command + skill, or as its own crate.
+   Cap during M0: 15 core tools.
 3. **Unattended sessions never wait for interactive approval.** cron and IM sessions have nobody
-   watching. Dangerous commands must be rejected and recorded. Never "proceed when approval
-   times out".
-4. **Sandboxing must never silently degrade.** If the platform sandbox is unavailable, fail
-   loudly. On Linux, "no read-only `/proc`, no network isolation" means failure, not a warning.
-5. **The daemon is the only session writer.** Clients never touch SQLite; all state changes go
+   watching. Dangerous commands are rejected and recorded. "Proceed because approval timed out" is
+   a security incident, not a fallback.
+4. **Sandboxing never degrades silently.** If the platform sandbox is unavailable, the turn fails.
+   On Linux, no read-only `/proc` or no network isolation means failure.
+5. **The daemon is the only session writer.** Clients never touch SQLite; every state change goes
    through RPC.
 
 ## Layout and dependency direction
 
 ```
 crates/
-  feilian-protocol   RPC / events / DTOs — single contract source, depended on by all
-  feilian-config     layered config and profiles
-  feilian-store      SQLite + FTS5
+  feilian-protocol   RPC / events / DTOs — single wire contract, depends on nothing internal
+  feilian-config     layered config, profiles, FEILIAN_HOME
+  feilian-store      SQLite + FTS5, migrations, repositories
   feilian-provider   LLM wires (responses / chat_completions / anthropic_messages)
-  feilian-core       turn state machine, context, compaction
-  feilian-exec       sandboxed execution (wraps codex-sandboxing)
+  feilian-exec       sandboxed process execution (wraps codex-sandboxing)
+  feilian-skills     SKILL.md discovery, parsing, indexing
+  feilian-memory     MEMORY.md / USER.md
   feilian-tools      tool registry and built-in tools
+  feilian-core       turn state machine, context assembly, compaction
   feilian-gateway    daemon: session authority, RPC server, scheduler, subagents
   feilian-im         IM adapters
-  feilian-tui / feilian-cli
+  feilian-tui        ratatui client
+  feilian-cli        the `feilian` binary
 ```
 
-Dependencies flow one way: `cli → gateway → core → {provider, tools, store, exec}`.
-On a reverse dependency, push the shared type down instead of hiding it behind `#[allow]`.
+Dependencies point one way: `cli → gateway → core → {provider, tools, store, exec}`.
+`feilian-protocol` is depended on by everyone and depends on nothing.
+On a reverse edge, push the shared type down — do not hide it behind `#[allow]`.
+`.github/scripts/verify_boundaries.py` encodes this; run `just repo-checks`.
 
 ## Language
 
-All code comments, doc comments, commit messages, and files under `docs/` are **English**.
-Conversations with the user are not part of the repo and may be Chinese.
+Code comments, doc comments, commit messages, PR text, and everything under `docs/` are **English**.
+Conversations with users are not part of the repo and may be Chinese.
 
 `internal/` is git-ignored local-only material. Never make the build, tests, or docs depend on it,
 and never add negation rules that would commit files from it.
 
 ## Commands
 
-Use `just` (`just --list` for everything):
+`just --list` shows everything. The four that matter:
 
 | Command | Purpose |
 |---|---|
-| `just fmt` / `just fmt-check` | format / check only |
-| `just clippy` | lint, warnings are errors |
-| `just test` | nextest (or `just test-cargo`) |
-| `just ci` | pre-commit gate = fmt-check + clippy + repo-checks + test |
-| `just deny` | license and advisory checks |
+| `just fmt` | format |
+| `just clippy` | lint; warnings are errors |
+| `just test` | nextest (`just test-cargo` if nextest is missing) |
+| `just ci` | fmt-check + clippy + repo-checks + test |
 
-**`just ci` must pass before committing.** If it cannot, say why in the PR — never skip silently.
+**`just ci` must pass before you commit.** If it cannot, say why in the PR. Never skip silently.
 
 ## Code rules
 
-- Rust 2024; the toolchain is pinned by `rust-toolchain.toml`. Do not bypass it with `+nightly`.
-- No `unwrap` / `expect` in production paths (workspace lints deny them; tests are exempted via
-  `clippy.toml`). Use `thiserror` in libraries and `anyhow` at binary boundaries.
-- Never hold a lock across `await`; if you must, use `tokio::sync` and keep I/O outside the guard.
-- SQLite is only accessed through `feilian-store` (`clippy.toml` bans raw `Connection::open`).
-- Comments on public API explain **why**, not "sets foo to bar".
-- Introduce an abstraction when the second caller appears, not the first.
+**Errors.** `thiserror` per crate; `anyhow` only at binary boundaries. `unwrap`/`expect` are denied
+in production paths (tests are exempt via `clippy.toml`). A panic in the daemon is a lost session.
+
+**Async.** Never hold a lock across `await`. `tokio::spawn` only for work that outlives the call
+that started it — otherwise `join!`. Long-lived tasks take a `CancellationToken` and exit on
+cancel; nothing spawns detached work that the session cannot stop.
+
+**Processes.** All child processes go through `feilian-exec`. Never call `std::process::Command`
+from another crate, and never hand-build `sandbox-exec` / `bwrap` arguments — that is exactly what
+`codex-sandboxing` is for.
+
+**Size.** Files ≤ 800 lines, functions ≤ 100 lines, nesting ≤ 4. Growth past that means the module
+is doing two jobs; split it instead of ratcheting the limit.
+
+**Comments.** Explain *why* and the constraint that made the code necessary. Do not narrate *what*
+the next line does. Delete stale comments in the same change that makes them stale.
+
+**Naming.** `feilian_*` crates, `Feilian*` types where the prefix disambiguates, snake_case modules.
+Wire types may drop the prefix — they live in `feilian-protocol` and share one namespace.
+
+**Logging.** `tracing` with structured fields. Never log secrets, prompts, file contents, or tool
+arguments at `info` or above. Session-scoped spans carry `session_id`; turns add `turn_id`.
+
+## Wire protocol
+
+`feilian-protocol` is the only place wire types live. A future desktop client consumes these, so
+treat them as a published API even while we are pre-1.0.
+
+- Additive changes only within a protocol version: new fields are `Option` with `#[serde(default)]`.
+  Never repurpose a field, change a field's type, or reorder an enum's semantics in place.
+- Client-bound event enums carry an `Unknown` fallback (`#[serde(other)]`); an old client must be
+  able to ignore a new event instead of failing the connection.
+- Any breaking change bumps `PROTOCOL_VERSION` and is called out in the PR.
+- Event `seq` is monotonically increasing per session and never renumbered. Replay correctness
+  depends on it.
+
+## Persistence
+
+- Schema changes are numbered migrations under `crates/feilian-store/migrations/`. **Never edit a
+  migration that has shipped**; add the next number.
+- SQL lives in repositories only. Other crates call repository methods, never SQL strings.
+- Persistence behavior changes need a test proving state survives a process restart.
+- FTS5 rows stay in sync with `messages` in the same transaction. A write that succeeds but is not
+  searchable is a bug, not a follow-up.
+
+## Sandbox and execution
+
+- `SandboxPolicy` comes from config and profiles, never from model output.
+- Every execution path must state its policy explicitly. No default that happens to be safe.
+- Linux requires `bwrap` and unprivileged user namespaces; check at startup and fail loudly.
+- Approval flows go through `feilian-core`; a tool must not prompt for approval itself.
 
 ## Testing
 
-- Parsing logic (patch / shell / JSON) needs table-driven unit tests.
-- Sandbox behavior must be verified **on both platforms**: assert seatbelt works on macOS and
-  bwrap works on Linux (see architecture §7.3).
-- Persistence changes need an integration test proving state survives a process restart.
+- Parsers (patch, shell, JSON) get table-driven unit tests.
+- **No sleeps or timeouts to synchronize tests.** Wait on an explicit signal or observable state;
+  let the runner enforce the timeout.
+- Sandbox behavior is tested on both platforms: seatbelt on macOS, bwrap on Linux. One platform is
+  no coverage.
+- Integration tests run against a temporary `FEILIAN_HOME`; never touch the developer's real
+  `~/.feilian`.
+- Prefer real SQLite files over mocks. Mocking the store hides exactly the bugs we care about.
 
 ## Dependencies
 
-- codex foundation crates are pulled from git **pinned to a fixed rev**; upgrades are a separate
-  PR that updates `Cargo.lock`.
-- Before adding a dependency: can std do it? Does an existing crate already cover it? Is its
-  license on the `deny.toml` allowlist?
-- Avoid C/C++ toolchain dependencies. If unavoidable, document the build impact per platform in
-  the PR.
+- codex foundation crates come from git **pinned to a commit rev**. Upgrades are their own PR that
+  updates `Cargo.lock` and reruns `just deny`.
+- Before adding a crate: can std do it? Does an existing dependency already cover it? Is its license
+  on the `deny.toml` allowlist?
+- Avoid dependencies that need a C/C++ toolchain. If unavoidable, document the per-platform build
+  impact in the PR.
+
+## Commits and pull requests
+
+- Conventional Commits prefixes: `feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `perf:`, `build:`,
+  `ci:`, `chore:`.
+- One logical change per commit. A commit that changes behavior also updates the doc that describes
+  it, in the same commit.
+- PR description states: what changed, why, and whether any invariant in this file is affected.
+- Do not reformat files you did not otherwise touch — it hides the real diff.
+
+## Review checklist
+
+Before asking for review, confirm:
+
+1. `just ci` passes locally.
+2. No new core tool without an argument for its token cost.
+3. No new `unwrap`/`expect` outside tests.
+4. Any wire, schema, or sandbox-policy change has the matching doc and test update.
+5. Nothing under `internal/` is referenced.
+6. Commit messages are English and conventional.
+
+## Nested AGENTS.md
+
+A crate may add its own `AGENTS.md` for rules that only make sense locally (like codex's per-area
+files). Nested files may add rules; they must never contradict this one. If they disagree, this file
+wins and the nested file gets fixed.

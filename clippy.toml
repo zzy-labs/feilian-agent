@@ -18,4 +18,7 @@ disallowed-methods = [
     # are applied consistently.
     { path = "rusqlite::Connection::open", reason = "Open databases through feilian-store's Store." },
     { path = "rusqlite::Connection::open_in_memory", reason = "Open databases through feilian-store's Store." },
+    # Every child process must be sandboxed, and only feilian-exec knows how to do
+    # that. feilian-exec may `#[allow(clippy::disallowed_methods)]` explicitly.
+    { path = "std::process::Command::new", reason = "Spawn processes through feilian-exec so they are sandboxed." },
 ]

@@ -138,6 +138,50 @@ approval into a persisted rule.
   `aws-lc-sys` is the most likely OOM point; first full build ~25–50 min, peak RSS ~2.2–3.0 GB,
   disk ≥8 GB.
 
+### Consuming codex crates from outside its workspace (verified)
+
+Two things bite anyone depending on these crates from their own workspace:
+
+1. **`[patch.crates-io]` does not propagate.** Patches apply only in the workspace that declares
+   them, so a consumer must replicate the relevant ones. `codex-api` requires `tokio-tungstenite`
+   with a `proxy` feature that exists only in codex's fork; without the patch, resolution dies with
+   `package codex-api depends on tokio-tungstenite with feature 'proxy' but tokio-tungstenite does
+   not have that feature`. Minimum to add:
+
+   ```toml
+   [patch.crates-io]
+   tokio-tungstenite = { git = "https://github.com/openai-oss-forks/tokio-tungstenite", rev = "7a920470d62138955446b64220c7609e46ad770e" }
+   tungstenite = { git = "https://github.com/openai-oss-forks/tungstenite-rs", rev = "e19950ef7828cb311e6d51a6bedcebf0192e055c" }
+   ```
+
+   These revs must move together with the codex rev — they are part of the same upgrade.
+
+2. **Prerelease transitive crates need exact pins.** codex's dependency specs are ranges like
+   `^0.3.0-alpha.4`, which also match the later stable `0.3.0`. Outside codex, cargo happily picks
+   the stable release and the build dies (`rama-core` fails with `no OpaqueError in the root`).
+   Pin whatever codex's `Cargo.lock` pins:
+
+   ```toml
+   rama-error = "=0.3.0-alpha.4"   # keep in sync with codex's Cargo.lock
+   rama-macros = "=0.3.0-alpha.4"
+   ```
+
+3. **Do not measure build cost inside the codex workspace.** Building any single member there
+   resolves all ~140 members and pulls the chromium/abseil submodule, which has nothing to do with
+   what a consumer actually compiles. Measure from our own workspace instead.
+
+### Verified spike (2026-12-07)
+
+A throwaway crate with only the two patches above, `rama-*` pins, and
+`codex-sandboxing` + `codex-protocol` as git deps:
+
+- compiled clean from an external workspace in **56 s** on the dev Mac;
+- `codex_sandboxing::get_platform_sandbox(false)` returned `MacosSeatbelt`.
+
+So the foundation is consumable, the cost is bounded, and the two frictions above are the whole
+surface as far as dependency resolution goes. What remains unknown is only the runtime adapter
+(constructing `SandboxTransformRequest` and driving `spawn_process`), which is M0 work.
+
 ## 9. Rules of engagement
 
 1. **Never depend on `codex-core` internals** (`session` is `pub(crate)`). If we ever need the full
