@@ -194,15 +194,35 @@ impl<P: Provider> Agent<P> {
     /// runs between turns, never mid-turn.
     pub async fn compact(&self, session_id: &str) -> Result<bool> {
         let messages = self.store.messages(session_id)?;
-        if messages.len() < self.compact_threshold {
+        let previous = self.store.latest_compaction(session_id)?;
+        let from_seq = previous.as_ref().map(|(to_seq, _)| to_seq + 1).unwrap_or(1);
+
+        // Only what is not already summarised counts towards the trigger. Using
+        // the raw message count would fire on every turn after the first
+        // compaction, re-summarising the same text each time.
+        let pending: Vec<_> = messages
+            .iter()
+            .filter(|message| message.seq >= from_seq)
+            .collect();
+        if pending.len() < self.compact_threshold {
             return Ok(false);
         }
 
-        let transcript = messages
+        let new_messages = pending
             .iter()
             .map(|message| format!("{}: {}", message.role, message.content))
             .collect::<Vec<_>>()
             .join("\n");
+
+        // Feed the previous summary back in instead of starting from scratch: a
+        // long session would otherwise pay to summarise the same conversation
+        // again on every compaction.
+        let transcript = match &previous {
+            Some((_, prior)) => format!(
+                "You already summarised this conversation up to a point. That summary is below;                  merge it with the messages that followed into one summary.\n\n                 <previous_summary>\n{prior}\n</previous_summary>\n\n                 Messages since then:\n{new_messages}"
+            ),
+            None => new_messages,
+        };
 
         let prompt = feilian_prompts::compaction(&transcript, Variant::Default)
             .map_err(|error| TurnError::Prompt(error.to_string()))?;
@@ -224,8 +244,10 @@ impl<P: Provider> Agent<P> {
             return Ok(false);
         }
 
-        let from_seq = messages.first().map(|message| message.seq).unwrap_or(1);
-        let to_seq = messages.last().map(|message| message.seq).unwrap_or(1);
+        let to_seq = pending
+            .last()
+            .map(|message| message.seq)
+            .unwrap_or(from_seq);
         self.store
             .append_compaction(session_id, from_seq, to_seq, &summary)?;
         Ok(true)
