@@ -34,6 +34,28 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 
+/// Whether a real sandbox is available here.
+///
+/// Callers use this to decide whether a command needs a human. Approval exists to
+/// cover what the sandbox cannot; when the sandbox is enforcing, a command cannot
+/// reach the network or write outside the workspace, so asking about it is asking
+/// about something that is already impossible.
+pub fn sandbox_available() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        std::path::Path::new("/usr/bin/sandbox-exec").is_file()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        std::env::split_paths(&path).any(|dir| dir.join("bwrap").is_file())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        false
+    }
+}
+
 /// A command to run inside the sandbox.
 pub struct ExecRequest {
     /// Program to execute, without shell interpretation.

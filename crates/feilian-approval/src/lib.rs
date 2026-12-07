@@ -13,7 +13,12 @@ use serde_json::Value;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Behavior {
     Allow,
+    /// Bounded by the sandbox: safe to auto-approve while the sandbox enforces.
     Ask,
+    /// Needs a human even with the sandbox running: the sandbox cannot undo it.
+    /// This mirrors the reference implementation, where a sandboxed command still
+    /// runs the tool's own permission check before being auto-approved.
+    AlwaysAsk,
     Deny,
 }
 
@@ -81,15 +86,15 @@ const RULES: &[Rule] = &[
     },
     Rule {
         prefix: "rm",
-        behavior: Behavior::Ask,
+        behavior: Behavior::AlwaysAsk,
     },
     Rule {
         prefix: "chmod",
-        behavior: Behavior::Ask,
+        behavior: Behavior::AlwaysAsk,
     },
     Rule {
         prefix: "chown",
-        behavior: Behavior::Ask,
+        behavior: Behavior::AlwaysAsk,
     },
     Rule {
         prefix: "curl",
@@ -254,8 +259,12 @@ pub enum Decision {
     Allow,
     /// Refused. The reason is shown to the model so it can adapt.
     Deny(String),
-    /// A human (or a reviewer that may tighten but not loosen) decides.
+    /// A human (or a reviewer that may tighten but not loosen) decides. While the
+    /// sandbox enforces, this may be auto-approved.
     Review,
+    /// A human decides regardless of the sandbox: the command can destroy work the
+    /// sandbox does not protect.
+    AlwaysAsk,
 }
 
 /// One match against the rule table.
@@ -328,7 +337,13 @@ impl Policy {
         // A subshell wrapper is syntax, not a command. `2>&1` is a redirect on
         // paper but only merges stderr into stdout, so it is removed first — which
         // also means the owned string has to outlive the borrowed segments.
-        let without_redirect = normalized.replace("2>&1", "");
+        let without_redirect = normalized
+            .replace("2>&1", "")
+            // Discarding output is not writing a file. Left in place, the '>' would
+            // send every such command to review.
+            .replace("2>/dev/null", "")
+            .replace("2> /dev/null", "")
+            .replace(">/dev/null", "");
         let segments: Vec<&str> = without_redirect
             .split(['|', '&', ';'])
             .map(|segment| segment.trim().trim_start_matches(['(', '{']).trim())
@@ -369,6 +384,9 @@ impl Policy {
                 "the command matches a denied rule; it would affect state outside the workspace"
                     .to_owned(),
             );
+        }
+        if decisions.contains(&Behavior::AlwaysAsk) {
+            return Decision::AlwaysAsk;
         }
         if decisions.contains(&Behavior::Ask) {
             return Decision::Review;
@@ -421,6 +439,12 @@ mod tests {
             exec("(ls -la ~/code/ 2>&1 | head -20; echo \"---\"; ls ~/code/hello)"),
             Decision::Allow
         );
+        // Reported from a real session: probing for a directory with stderr
+        // discarded asked for approval.
+        assert_eq!(
+            exec("(ls -la ~/code/hello 2>/dev/null || echo \"NOT_EXISTS\")"),
+            Decision::Allow
+        );
     }
 
     #[test]
@@ -446,8 +470,14 @@ mod tests {
     }
 
     #[test]
+    fn destructive_commands_ask_even_when_sandboxed() {
+        assert_eq!(exec("rm -rf build"), Decision::AlwaysAsk);
+        assert_eq!(exec("chmod -R 777 ."), Decision::AlwaysAsk);
+    }
+
+    #[test]
     fn one_asking_segment_makes_the_whole_command_ask() {
-        assert_eq!(exec("ls && rm -rf build"), Decision::Review);
+        assert_eq!(exec("ls && rm -rf build"), Decision::AlwaysAsk);
         assert_eq!(exec("cat x | tee out.txt"), Decision::Review);
         assert_eq!(exec("ls > files.txt"), Decision::Review);
     }

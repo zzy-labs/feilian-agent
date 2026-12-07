@@ -184,6 +184,11 @@ struct ClientApprover {
     mode: ApprovalMode,
     /// Whether a human is reachable for a fallback question.
     interactive: bool,
+    /// True when the platform sandbox is enforcing. Mirrors the reference
+    /// implementation's `canSandboxAutoAllow`: with the sandbox running, a
+    /// command cannot reach the network or write outside the workspace, so there
+    /// is nothing left to ask about.
+    sandboxed: bool,
 }
 
 impl Approver for ClientApprover {
@@ -193,12 +198,17 @@ impl Approver for ClientApprover {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ApprovalDecision> + Send + 'a>> {
         Box::pin(async move {
             match self.policy.evaluate(request.tool, request.arguments) {
-                // Policy decisions are final. No mode loosens them: a bypass that
-                // could overrule the denied-pattern list would make the list
-                // decorative.
-                Decision::Allow => return ApprovalDecision::Allow,
+                // A deny is final in every mode and with or without a sandbox:
+                // these are the commands where a mistake is unrecoverable.
                 Decision::Deny(reason) => return ApprovalDecision::Deny(reason),
-                Decision::Review => {}
+                Decision::Allow => return ApprovalDecision::Allow,
+                // The sandbox is the boundary. When it is enforcing, an ambiguous
+                // command is bounded by it, and asking a human about it would be
+                // asking about something that cannot happen.
+                // The sandbox bounds an ambiguous command, but it cannot undo a
+                // delete inside the workspace, so that still asks.
+                Decision::Review if self.sandboxed => return ApprovalDecision::Allow,
+                Decision::Review | Decision::AlwaysAsk => {}
             }
 
             match self.mode {
@@ -610,6 +620,7 @@ impl Gateway {
                 .ok()
                 .and_then(|modes| modes.get(session_id).copied())
                 .unwrap_or(ApprovalMode::Auto),
+            sandboxed: feilian_exec::sandbox_available(),
             interactive: self
                 .interactive_sessions
                 .lock()

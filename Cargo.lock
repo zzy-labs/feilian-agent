@@ -340,6 +340,7 @@ version = "0.1.0"
 dependencies = [
  "feilian-approval",
  "feilian-core",
+ "feilian-exec",
  "feilian-prompts",
  "feilian-protocol",
  "feilian-provider",
