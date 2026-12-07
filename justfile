@@ -29,19 +29,19 @@ check:
 
 # Lint; any warning is an error
 clippy *args:
-    cargo clippy --workspace --all-targets -- -D warnings {args}
+    cargo clippy --workspace --all-targets -- -D warnings {{args}}
 
 # Auto-fix applicable lints
 fix *args:
-    cargo clippy --fix --allow-dirty --workspace --all-targets {args}
+    cargo clippy --fix --allow-dirty --workspace --all-targets {{args}}
 
 # Tests (nextest preferred)
 test *args:
-    cargo nextest run --no-fail-fast {args}
+    cargo nextest run --no-fail-fast {{args}}
 
 # Fallback when nextest is not installed
 test-cargo *args:
-    cargo test --workspace {args}
+    cargo test --workspace {{args}}
 
 # License and advisory checks
 deny:
@@ -64,11 +64,11 @@ build-release:
 
 # Run the CLI
 run *args:
-    cargo run -- {args}
+    cargo run -- {{args}}
 
 # Start the daemon
 serve *args:
-    cargo run -- serve {args}
+    cargo run -- serve {{args}}
 
 # Build and open docs
 doc:
