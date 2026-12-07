@@ -198,7 +198,7 @@ impl Gateway {
         .with_network(feilian_config::sandbox_network(
             &feilian_config::feilian_home(),
         ))
-        .with_proxy_port(self.egress_port)
+        .with_egress(self.egress.clone())
         .with_max_steps(self.model.max_steps)
         .with_compact_threshold(self.model.compact_trigger_messages)
         .with_compaction_budget(

@@ -9,12 +9,14 @@
 //! instead of looking like a network outage.
 
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::policy::{EgressPolicy, Verdict};
+use crate::destination::{self, Refusal};
+use crate::policy::EgressPolicy;
 
 /// How much of a request head to read before giving up on it.
 const MAX_HEAD: usize = 16 * 1024;
@@ -59,6 +61,44 @@ impl Proxy {
         Ok((address, handle))
     }
 
+    /// Bind a `0600` Unix socket and serve SOCKS5 on it until the task is dropped.
+    ///
+    /// This is the Linux half of egress control: the relay in `feilian-netstack`
+    /// runs inside the command's private network namespace and reaches this socket
+    /// through the filesystem, which is the only route that crosses a network
+    /// namespace without granting the sandbox one.
+    ///
+    /// A stale socket from a previous daemon is replaced; anything else at that
+    /// path is an error, so a misconfigured home directory cannot delete a real file.
+    pub async fn serve_socks5_unix(
+        self,
+        path: &Path,
+    ) -> std::io::Result<(PathBuf, tokio::task::JoinHandle<()>)> {
+        use std::os::unix::fs::FileTypeExt;
+        use std::os::unix::fs::PermissionsExt;
+
+        if let Ok(metadata) = std::fs::symlink_metadata(path) {
+            if !metadata.file_type().is_socket() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!(
+                        "{} exists and is not a socket; refusing to replace it",
+                        path.display()
+                    ),
+                ));
+            }
+            std::fs::remove_file(path)?;
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let listener = tokio::net::UnixListener::bind(path)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        let policy = Arc::clone(&self.policy);
+        let handle = tokio::spawn(crate::socks5::serve(listener, policy));
+        Ok((path.to_path_buf(), handle))
+    }
+
     async fn handle(&self, mut client: TcpStream) -> std::io::Result<()> {
         let head = read_head(&mut client).await?;
         let Some((method, target)) = first_line(&head) else {
@@ -71,29 +111,28 @@ impl Proxy {
             return refuse(&mut client, 400, "no host in the request").await;
         };
 
-        match self.policy.check(&host) {
-            Verdict::Allow => {}
-            Verdict::Deny(reason) => {
-                tracing::info!(host = %host, reason = %reason, "egress denied");
-                return refuse(&mut client, 403, &reason).await;
-            }
-        }
-
-        // A host on the allow list can still resolve to a private address: DNS is
-        // controlled by whoever owns that domain, so `github.com` could answer
-        // `127.0.0.1` or a cloud metadata endpoint. The allow list decides *names*;
-        // this decides *destinations*, and the two must agree.
+        // Two checks live in `destination`: the allow list over the name, then the
+        // public-address check over what that name resolves to. Both must pass, and
+        // the address that passed is the one dialed.
         let default_port = if method.eq_ignore_ascii_case("CONNECT") {
             443
         } else {
             80
         };
-        let address = with_default_port(&host, default_port);
-        let resolved = match resolve_public(&address).await {
+        let port = port_of(target, default_port);
+        let resolved = match destination::approve(&self.policy, &host, port).await {
             Ok(resolved) => resolved,
-            Err(reason) => {
-                tracing::warn!(host = %host, reason = %reason, "egress refused a private destination");
-                return refuse(&mut client, 403, &reason).await;
+            Err(refusal) => {
+                let reason = refusal.reason();
+                match refusal {
+                    Refusal::Denied(_) => {
+                        tracing::info!(host = %host, port, reason = %reason, "egress denied");
+                    }
+                    Refusal::Unresolved(_) => {
+                        tracing::warn!(host = %host, port, reason = %reason, "egress refused a private destination");
+                    }
+                }
+                return refuse(&mut client, 403, reason).await;
             }
         };
 
@@ -173,13 +212,21 @@ fn host_of(target: &str) -> Option<String> {
     }
 }
 
-/// `host:port` with the scheme's default port filled in.
-fn with_default_port(host: &str, default_port: u16) -> String {
-    match host.rsplit_once(':') {
+/// The port named in `host:port`, an absolute URI, or a bare host.
+fn port_of(target: &str, default_port: u16) -> u16 {
+    let after_scheme = match target.find("://") {
+        Some(index) => &target[index + 3..],
+        None => target,
+    };
+    let authority = after_scheme
+        .split(['/', '?'])
+        .next()
+        .unwrap_or(after_scheme);
+    match authority.rsplit_once(':') {
         Some((name, port)) if port.chars().all(|c| c.is_ascii_digit()) && !name.is_empty() => {
-            format!("{name}:{port}")
+            port.parse().unwrap_or(default_port)
         }
-        _ => format!("{host}:{default_port}"),
+        _ => default_port,
     }
 }
 
@@ -193,56 +240,6 @@ fn rewrite_to_origin_form(head: &str, target: &str) -> String {
         return head.replacen(target, &target[slash..], 1);
     };
     head.replacen(target, &target[path_start..], 1)
-}
-
-/// Resolve `host:port`, refusing any address that is not publicly routable.
-///
-/// Loopback, private, link-local and metadata ranges are the destinations an SSRF
-/// wants; a DNS answer is not authorization to reach them.
-async fn resolve_public(address: &str) -> Result<SocketAddr, String> {
-    let resolved = tokio::net::lookup_host(address)
-        .await
-        .map_err(|error| format!("cannot resolve {address}: {error}"))?
-        .collect::<Vec<_>>();
-
-    if resolved.is_empty() {
-        return Err(format!("{address} resolved to no addresses"));
-    }
-    for candidate in &resolved {
-        if !is_public(candidate.ip()) {
-            return Err(format!(
-                "{address} resolves to {}, which is not a public address",
-                candidate.ip()
-            ));
-        }
-    }
-    resolved
-        .into_iter()
-        .next()
-        .ok_or_else(|| format!("{address} resolved to no addresses"))
-}
-
-fn is_public(ip: std::net::IpAddr) -> bool {
-    match ip {
-        std::net::IpAddr::V4(v4) => {
-            !(v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_unspecified()
-                // 100.64.0.0/10 carrier-grade NAT, 169.254.0.0/16 metadata.
-                || (v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1]))
-                || (v4.octets()[0] == 169 && v4.octets()[1] == 254))
-        }
-        std::net::IpAddr::V6(v6) => {
-            !(v6.is_loopback()
-                || v6.is_unspecified()
-                // Unique local (fc00::/7) and link-local (fe80::/10); the latter also
-                // carries the cloud metadata endpoint on some providers.
-                || (v6.segments()[0] & 0xfe00) == 0xfc00
-                || (v6.segments()[0] & 0xffc0) == 0xfe80)
-        }
-    }
 }
 
 async fn tunnel(mut client: TcpStream, mut upstream: TcpStream) -> std::io::Result<()> {
@@ -276,33 +273,12 @@ mod tests {
     }
 
     #[test]
-    fn private_and_metadata_addresses_are_not_public() {
-        for text in [
-            "127.0.0.1",
-            "10.0.0.1",
-            "192.168.1.1",
-            "172.16.0.1",
-            "169.254.169.254",
-            "100.64.0.1",
-            "0.0.0.0",
-            "::1",
-            "fe80::1",
-            "fc00::1",
-        ] {
-            let ip: std::net::IpAddr = text
-                .parse()
-                .unwrap_or_else(|error| panic!("{text}: {error}"));
-            assert!(
-                !is_public(ip),
-                "{text} must not be reachable through the proxy"
-            );
-        }
-        for text in ["1.1.1.1", "140.82.121.4", "2606:4700:4700::1111"] {
-            let ip: std::net::IpAddr = text
-                .parse()
-                .unwrap_or_else(|error| panic!("{text}: {error}"));
-            assert!(is_public(ip), "{text} is a public address");
-        }
+    fn the_port_is_extracted_with_the_scheme_default() {
+        assert_eq!(port_of("example.com:8443", 443), 8443);
+        assert_eq!(port_of("example.com", 443), 443);
+        assert_eq!(port_of("http://example.com/a", 80), 80);
+        assert_eq!(port_of("[::1]:8080", 443), 8080);
+        assert_eq!(port_of("[::1]", 443), 443);
     }
 
     #[test]

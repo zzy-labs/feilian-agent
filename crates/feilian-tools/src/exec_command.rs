@@ -81,7 +81,7 @@ impl Tool for ExecCommand {
                 env: HashMap::new(),
                 timeout,
                 network: ctx.network,
-                proxy_port: ctx.proxy_port,
+                egress: ctx.egress.clone(),
             };
 
             match run_sandboxed(request).await {

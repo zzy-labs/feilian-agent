@@ -80,9 +80,8 @@ pub struct ToolContext {
     /// Whether sandboxed commands may reach the network. Comes from configuration,
     /// never from tool arguments.
     pub network: bool,
-    /// Loopback port of the egress proxy, when one is running. The sandbox may reach
-    /// only this port in egress mode.
-    pub proxy_port: Option<u16>,
+    /// Enforcing egress proxy, when one is running. The sandbox may reach only it.
+    pub egress: Option<feilian_exec::EgressProxy>,
     /// Current nesting depth (`0` for root sessions).
     pub subagent_depth: u8,
     /// Optional runner used by `delegate_task`.
@@ -114,7 +113,7 @@ impl ToolContext {
             skills_dir: None,
             memory_budgets: feilian_memory::MemoryBudgets::default(),
             network: false,
-            proxy_port: None,
+            egress: None,
             subagent_depth: 0,
             subagent_runner: None,
         }

@@ -34,6 +34,8 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "linux")]
+mod relay_helper;
+#[cfg(target_os = "linux")]
 mod seccomp;
 mod secrets;
 
@@ -75,11 +77,55 @@ pub struct ExecRequest {
     ///
     /// Off by default, and never decided by the model: `git push`, `ssh` and an
     /// installer all need the network, while nothing a coding agent does casually
-    /// does. The switch comes from configuration.
+    /// does. The switch comes from configuration, and an [`EgressProxy`] overrides it:
+    /// a command behind an enforcing proxy never gets the raw host network.
     pub network: bool,
-    /// When set, the command may reach only this loopback port and nothing else; the
-    /// proxy listening there decides what is reachable from it.
-    pub proxy_port: Option<u16>,
+    /// When set, every outbound connection goes through this proxy and nowhere else.
+    ///
+    /// The two forms are per platform because the enforcement is: macOS Seatbelt can
+    /// allow one loopback port, while Linux needs a network namespace whose only
+    /// route is a relay.
+    pub egress: Option<EgressProxy>,
+}
+
+/// The enforcing proxy a sandboxed command may reach.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EgressProxy {
+    /// An HTTP `CONNECT` proxy on a loopback port. Seatbelt allows that port and no
+    /// other outbound destination (macOS).
+    HttpPort(u16),
+    /// A transparent relay: the command runs in a network namespace whose only route
+    /// is a user-space TCP stack, and every flow is dialed through the SOCKS5 proxy on
+    /// this Unix socket (Linux).
+    Transparent(EgressRelay),
+}
+
+/// Where the Linux relay finds its proxy and the helper that starts it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EgressRelay {
+    /// Unix socket of the daemon's SOCKS5 proxy, in `FEILIAN_HOME` on the host. The
+    /// helper's mount namespace sees it; the sandboxed command's does not.
+    pub proxy_socket: PathBuf,
+    /// The executable that creates the namespace and runs the relay. Re-invoked with
+    /// [`RELAY_HELPER_ARG`], so the daemon passes its own path here.
+    pub helper: PathBuf,
+}
+
+/// First argument of the hidden relay-helper invocation.
+///
+/// The daemon binary re-executes itself with this argument before any runtime or
+/// logging starts; [`run_relay_helper`] is the other half of that contract.
+#[cfg(target_os = "linux")]
+pub const RELAY_HELPER_ARG: &str = "--feilian-netstack-helper";
+
+/// Run the hidden relay-helper invocation and exit with the workload's status.
+///
+/// Called by the daemon binary before it starts a runtime when its first argument is
+/// [`RELAY_HELPER_ARG`]. Never returns: the helper's exit status is the sandboxed
+/// command's, which is what the caller reads back as `ExecOutput::status`.
+#[cfg(target_os = "linux")]
+pub fn run_relay_helper() -> ! {
+    relay_helper::main()
 }
 
 /// Result of a sandboxed command.
@@ -141,8 +187,6 @@ const BASE_ENV: &[&str] = &[
 ];
 
 /// A fully resolved command line: the sandbox launcher plus the target command.
-#[cfg(target_os = "linux")]
-pub(crate) use linux::PROTECTED_WRITE_SUBPATHS;
 #[cfg(target_os = "macos")]
 pub(crate) const PROTECTED_WRITE_SUBPATHS: &[&str] = &[".git", ".agents"];
 
@@ -153,6 +197,10 @@ pub(crate) struct SandboxedCommand {
     /// spawn so the descriptor stays valid.
     #[cfg(target_os = "linux")]
     pub seccomp: Option<std::fs::File>,
+    /// A `resolv.conf` to hand to bwrap on fd 4 (`--ro-bind-data 4 ...`), used in
+    /// egress mode so the command resolves through the command-local responder.
+    #[cfg(target_os = "linux")]
+    pub resolv: Option<std::fs::File>,
 }
 
 /// Run `request` under the platform sandbox with write access limited to `cwd`.
@@ -188,9 +236,11 @@ async fn run_sandboxed_inner(
             command.env(name, value);
         }
     }
-    // In egress mode the proxy is the only way out, so the child has to be told where
-    // it is. `NO_PROXY` keeps loopback traffic local: the proxy itself is on loopback.
-    if let Some(port) = request.proxy_port {
+    // On macOS the proxy is the only way out, so the child has to be told where it
+    // is. `NO_PROXY` keeps loopback traffic local: the proxy itself is on loopback.
+    // The Linux relay needs no environment at all — every TCP connection is already
+    // intercepted, including ones no proxy-aware tool would make.
+    if let Some(EgressProxy::HttpPort(port)) = &request.egress {
         let proxy = format!("http://127.0.0.1:{port}");
         for name in [
             "HTTP_PROXY",
@@ -205,36 +255,22 @@ async fn run_sandboxed_inner(
         command.env("no_proxy", "localhost,127.0.0.1,::1");
     }
 
-    // bwrap reads its filter from a descriptor, so the program is written to a file
-    // and moved onto fd 3 after fork. Applying it to ourselves would break bwrap:
-    // it needs `mount` and the namespace syscalls to build the sandbox.
+    // bwrap reads its filter (and, in egress mode, the resolver file) from a
+    // descriptor, so each is written to a file and moved onto the descriptor bwrap
+    // expects after fork. Applying them to ourselves would break bwrap: it needs
+    // `mount` and the namespace syscalls to build the sandbox.
     #[cfg(target_os = "linux")]
-    if let Some(program) = sandboxed.seccomp {
-        use std::os::fd::AsRawFd;
-        let raw = program.as_raw_fd();
+    if sandboxed.seccomp.is_some() || sandboxed.resolv.is_some() {
+        let seccomp = sandboxed.seccomp;
+        let resolv = sandboxed.resolv;
         // Safety: the closure only runs `dup2`/`fcntl` and an error path between fork
-        // and exec, which is the contract `pre_exec` requires. `program` is moved in
-        // so the descriptor outlives the spawn: an earlier version let the file drop
+        // and exec, which is the contract `pre_exec` requires. Both files are moved in
+        // so the descriptors outlive the spawn: an earlier version let the file drop
         // at the end of this block, and bwrap saw a closed fd.
         unsafe {
             command.pre_exec(move || {
-                let _held = &program;
-                if raw == 3 {
-                    // `dup2` onto the same descriptor is a no-op and leaves
-                    // FD_CLOEXEC set, so the filter would vanish at exec and bwrap
-                    // would read from a closed fd. Clearing the flag is the fix.
-                    if libc::fcntl(3, libc::F_SETFD, 0) < 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    return Ok(());
-                }
-                if libc::dup2(raw, 3) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                // dup2 always produces a descriptor without FD_CLOEXEC, so bwrap sees
-                // it on fd 3 after exec.
-                libc::close(raw);
-                Ok(())
+                install_descriptor(seccomp.as_ref(), 3)?;
+                install_descriptor(resolv.as_ref(), 4)
             });
         }
     }
@@ -294,6 +330,37 @@ fn wrap_command(_request: &ExecRequest) -> Result<SandboxedCommand, ExecError> {
     Err(ExecError::NoSandbox)
 }
 
+/// Move `file`, when present, onto `target` in a forked-but-not-yet-exec'd child.
+///
+/// `dup2` always produces a descriptor without `FD_CLOEXEC`, so the child's `exec`
+/// keeps it. Moving a descriptor onto itself is a no-op that leaves `FD_CLOEXEC`
+/// set, which would make the descriptor vanish at exec; clearing the flag is the fix.
+#[cfg(target_os = "linux")]
+fn install_descriptor(file: Option<&std::fs::File>, target: i32) -> Result<(), std::io::Error> {
+    use std::os::fd::AsRawFd;
+    let Some(file) = file else {
+        return Ok(());
+    };
+    let raw = file.as_raw_fd();
+    if raw == target {
+        // SAFETY: `fcntl` with an integer flag takes no pointer and is safe to call
+        // in a forked-but-not-yet-exec'd child; `target` is a valid descriptor.
+        if unsafe { libc::fcntl(target, libc::F_SETFD, 0) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        return Ok(());
+    }
+    // SAFETY: `dup2` takes two descriptors and no pointers; both are open for the
+    // duration of the call (one is the caller's file, the other is the fixed target).
+    if unsafe { libc::dup2(raw, target) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `raw` is the caller's descriptor; `dup2` above copied it to `target`,
+    // so closing the original cannot invalidate the copy.
+    unsafe { libc::close(raw) };
+    Ok(())
+}
+
 /// Escape a path for use inside a Seatbelt profile string literal.
 #[cfg(target_os = "macos")]
 pub(crate) fn sbpl_escape(path: &Path) -> String {
@@ -327,7 +394,7 @@ mod tests {
             env: HashMap::new(),
             timeout: Duration::from_secs(30),
             network: false,
-            proxy_port: None,
+            egress: None,
         })
         .await
         .expect("echo should run");
@@ -346,7 +413,7 @@ mod tests {
             env: HashMap::new(),
             timeout: Duration::from_secs(30),
             network: false,
-            proxy_port: None,
+            egress: None,
         })
         .await
         .expect("shell should run");
@@ -378,7 +445,7 @@ mod tests {
             env: HashMap::new(),
             timeout: Duration::from_secs(30),
             network: false,
-            proxy_port: None,
+            egress: None,
         })
         .await;
 
@@ -444,7 +511,7 @@ mod tests {
             env: HashMap::new(),
             timeout: Duration::from_secs(30),
             network: false,
-            proxy_port: None,
+            egress: None,
         }));
 
         // Poll until the child has announced itself, then cancel.
@@ -501,7 +568,7 @@ mod tests {
             env: HashMap::new(),
             timeout: Duration::from_millis(300),
             network: false,
-            proxy_port: None,
+            egress: None,
         })
         .await;
 
@@ -533,7 +600,7 @@ mod tests {
                 env: HashMap::new(),
                 timeout: Duration::from_secs(5),
                 network: false,
-                proxy_port: None,
+                egress: None,
             },
             br#"{"hello":"world"}"#,
         )

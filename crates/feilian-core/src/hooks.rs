@@ -219,7 +219,7 @@ impl HookRunner {
             timeout: Duration::from_secs(timeout_secs),
             // A lifecycle hook is local bookkeeping; it has no business on the network.
             network: false,
-            proxy_port: None,
+            egress: None,
         };
         match run_sandboxed_with_stdin(request, &stdin_bytes).await {
             Ok(out) => Ok(Some(out)),

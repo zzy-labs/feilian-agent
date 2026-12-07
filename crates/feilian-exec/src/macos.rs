@@ -12,7 +12,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use crate::{ExecError, ExecRequest, SandboxedCommand, sbpl_escape};
+use crate::{EgressProxy, ExecError, ExecRequest, SandboxedCommand, sbpl_escape};
 
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
@@ -24,7 +24,16 @@ pub(crate) fn wrap(request: &ExecRequest) -> Result<SandboxedCommand, ExecError>
     // Resolve symlinks so `/tmp` and `/private/tmp` cannot disagree between the
     // profile and the process's own view of the filesystem.
     let workspace = crate::resolve_workspace(&request.cwd)?;
-    let profile = build_profile(&workspace, request.network, request.proxy_port);
+    let proxy_port = match &request.egress {
+        Some(EgressProxy::HttpPort(port)) => Some(*port),
+        Some(EgressProxy::Transparent(_)) => {
+            return Err(ExecError::SandboxSetup(
+                "transparent egress needs a network namespace and is Linux-only".to_owned(),
+            ));
+        }
+        None => None,
+    };
+    let profile = build_profile(&workspace, request.network, proxy_port);
 
     let mut args = Vec::with_capacity(request.args.len() + 3);
     args.push(OsString::from("-p"));

@@ -151,11 +151,11 @@ pub struct Gateway {
     pub(crate) session_modes: std::sync::Mutex<HashMap<String, ApprovalMode>>,
     /// Sessions whose client can answer an approval prompt.
     pub(crate) interactive_sessions: std::sync::Mutex<std::collections::HashSet<String>>,
-    /// The egress proxy's port, when `[sandbox] egress.allow` is configured.
+    /// The enforcing egress proxy, when `[sandbox] egress` is configured.
     ///
-    /// `Some` means the sandbox may reach only this port and the proxy decides what is
+    /// `Some` means the sandbox may reach only this proxy and it decides what is
     /// reachable from there; `None` means the ordinary network posture applies.
-    pub(crate) egress_port: Option<u16>,
+    pub(crate) egress: Option<feilian_exec::EgressProxy>,
     /// Per-session read-before-write file state shared across turns.
     pub(crate) session_reads: std::sync::Mutex<HashMap<String, feilian_tools::ReadFileCache>>,
     /// Last reported input token count per session for budget-driven compaction.
@@ -163,43 +163,40 @@ pub struct Gateway {
 }
 
 impl Gateway {
-    /// Start the egress proxy if the configuration asks for one.
+    /// Start the enforcing egress proxy if the configuration asks for one.
     ///
-    /// Returns the bound port. A policy with no allow list is a configuration mistake
-    /// and is reported rather than silently treated as "no egress control".
-    pub async fn start_egress(allow: Vec<String>, deny: Vec<String>) -> Result<Option<u16>> {
+    /// Returns what the sandbox needs to reach it: a loopback HTTP proxy port on
+    /// macOS, the SOCKS5 socket plus relay helper on Linux. A policy with no allow
+    /// list is a configuration mistake and is reported rather than silently treated
+    /// as "no egress control".
+    ///
+    /// `home` is where the Linux socket lives. It must be private: the socket is the
+    /// one unauthenticated ingress, and a `0600` file inside a `0700` directory is
+    /// what makes "no authentication" acceptable.
+    pub async fn start_egress(
+        home: &Path,
+        allow: Vec<String>,
+        deny: Vec<String>,
+    ) -> Result<Option<feilian_exec::EgressProxy>> {
         if allow.is_empty() && deny.is_empty() {
             return Ok(None);
         }
-        if !cfg!(target_os = "macos") {
-            return Err(crate::GatewayError::EgressUnsupported(
-                "the egress allowlist needs a sandbox that can restrict outbound to the \
-                 proxy's port; on Linux a network namespace either has no route (so the \
-                 proxy is unreachable) or has a raw one (so nothing is filtered). Use \
-                 [sandbox] network = true for raw access until a user-space TCP stack \
-                 lands."
-                    .to_owned(),
-            ));
-        }
         let policy = feilian_network::EgressPolicy::new(allow, deny);
-        let (address, _handle) = feilian_network::Proxy::new(policy)
-            .serve()
+        start_platform_egress(home, policy)
             .await
-            .map_err(|error| crate::GatewayError::EgressUnsupported(error.to_string()))?;
-        tracing::info!(port = address.port(), "egress proxy listening on loopback");
-        Ok(Some(address.port()))
+            .map_err(crate::GatewayError::EgressUnsupported)
     }
 
-    /// Record the egress proxy's port so turns can route through it.
-    pub fn with_egress_port(mut self, port: Option<u16>) -> Self {
-        self.egress_port = port;
+    /// Record the egress proxy so turns can route through it.
+    pub fn with_egress(mut self, egress: Option<feilian_exec::EgressProxy>) -> Self {
+        self.egress = egress;
         self
     }
 
     pub fn new(store: Arc<Store>, model: ModelConfig, workspace: impl Into<PathBuf>) -> Self {
         let judge = approver::auto_review_judge(&model);
         Self {
-            egress_port: None,
+            egress: None,
             store,
             model,
             workspace: workspace.into(),
@@ -557,5 +554,76 @@ impl Gateway {
 pub(crate) fn write_json<T: serde::Serialize>(writer: &mpsc::UnboundedSender<String>, value: &T) {
     if let Ok(line) = serde_json::to_string(value) {
         let _ = writer.send(line);
+    }
+}
+
+/// Start the platform's enforcing proxy.
+///
+/// macOS: the HTTP `CONNECT` proxy described in `feilian-network/src/proxy.rs`;
+/// Seatbelt then allows only its loopback port.
+/// Linux: a SOCKS5 listener on a Unix socket plus the path of the relay helper that
+/// puts the command behind it. The helper is this same executable, re-invoked with a
+/// hidden argument (see `feilian_exec::RELAY_HELPER_ARG`), so the daemon stays a
+/// single binary.
+#[cfg(target_os = "macos")]
+async fn start_platform_egress(
+    _home: &Path,
+    policy: feilian_network::EgressPolicy,
+) -> std::result::Result<Option<feilian_exec::EgressProxy>, String> {
+    let (address, _handle) = feilian_network::Proxy::new(policy)
+        .serve()
+        .await
+        .map_err(|error| error.to_string())?;
+    tracing::info!(port = address.port(), "egress proxy listening on loopback");
+    Ok(Some(feilian_exec::EgressProxy::HttpPort(address.port())))
+}
+
+#[cfg(target_os = "linux")]
+async fn start_platform_egress(
+    home: &Path,
+    policy: feilian_network::EgressPolicy,
+) -> std::result::Result<Option<feilian_exec::EgressProxy>, String> {
+    require_linux_egress()?;
+    let socket = home.join("egress.sock");
+    let (socket, _handle) = feilian_network::Proxy::new(policy)
+        .serve_socks5_unix(&socket)
+        .await
+        .map_err(|error| error.to_string())?;
+    let helper = std::env::current_exe().map_err(|error| {
+        format!("the egress relay helper is this executable, which cannot be resolved: {error}")
+    })?;
+    tracing::info!(
+        socket = %socket.display(),
+        "egress SOCKS5 proxy listening; commands run behind a transparent relay"
+    );
+    Ok(Some(feilian_exec::EgressProxy::Transparent(
+        feilian_exec::EgressRelay {
+            proxy_socket: socket,
+            helper,
+        },
+    )))
+}
+
+/// Refuse egress mode on a Linux host that cannot support it, before the first turn.
+///
+/// The same posture as the rest of the sandbox: no silent degradation. A host
+/// without a TUN device or unprivileged user namespaces would otherwise fail every
+/// command later with a confusing error.
+#[cfg(target_os = "linux")]
+fn require_linux_egress() -> std::result::Result<(), String> {
+    if !feilian_exec::sandbox_available() {
+        return Err("egress filtering needs bwrap, and bwrap is not on PATH".to_owned());
+    }
+    if !Path::new("/dev/net/tun").exists() {
+        return Err("egress filtering needs /dev/net/tun".to_owned());
+    }
+    match std::fs::read_to_string("/proc/sys/user/max_user_namespaces") {
+        Ok(value) if value.trim() != "0" => Ok(()),
+        Ok(_) => Err(
+            "egress filtering needs unprivileged user namespaces, which are disabled".to_owned(),
+        ),
+        Err(error) => Err(format!(
+            "cannot tell whether unprivileged user namespaces are available: {error}"
+        )),
     }
 }

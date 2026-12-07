@@ -52,7 +52,7 @@ fn request(workspace: &Workspace, script: &str) -> ExecRequest {
         timeout: Duration::from_secs(10),
         // The escape suite runs with the default posture: no network.
         network: false,
-        proxy_port: None,
+        egress: None,
     }
 }
 
@@ -405,7 +405,7 @@ async fn a_symlinked_workspace_root_is_refused() {
         env: Default::default(),
         timeout: Duration::from_secs(10),
         network: false,
-        proxy_port: None,
+        egress: None,
     };
     let error = feilian_exec::run_sandboxed(request).await;
 

@@ -1,0 +1,19 @@
+[package]
+name = "feilian-netstack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+feilian-network.workspace = true
+etherparse.workspace = true
+hickory-proto.workspace = true
+libc.workspace = true
+rand.workspace = true
+rustix.workspace = true
+smoltcp.workspace = true

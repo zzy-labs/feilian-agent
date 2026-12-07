@@ -14,5 +14,9 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+feilian-netstack.workspace = true
 libc.workspace = true
 seccompiler.workspace = true
+
+[dev-dependencies]
+feilian-network.workspace = true

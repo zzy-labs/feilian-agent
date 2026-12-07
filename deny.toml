@@ -25,6 +25,7 @@ allow = [
     "CC0-1.0",
     "CDLA-Permissive-2.0",   # Mozilla root certificate data (webpki-roots)
     "Unlicense",
+    "0BSD",                  # smoltcp (the Linux transparent TCP stack)
 ]
 confidence-threshold = 0.93
 

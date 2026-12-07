@@ -30,6 +30,9 @@ LAYERS = {
     "feilian-exec": 0,
     # Egress policy and the local proxy: token, serde and the policy types only.
     "feilian-network": 0,
+    # User-space TCP stack for the Linux relay: syscalls, smoltcp and the SOCKS5
+    # client; no dependency on the crates that decide policy for it.
+    "feilian-netstack": 0,
     # Capability layer built on the foundations.
     "feilian-skills": 1,
     "feilian-memory": 1,

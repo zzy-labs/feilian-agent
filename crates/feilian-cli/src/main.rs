@@ -24,6 +24,16 @@ use feilian_store::Store;
 use tokio::sync::mpsc;
 
 fn main() -> ExitCode {
+    // The sandbox's egress relay re-executes this binary with a hidden argument, and
+    // it must run before the runtime, logging or any thread exists: its network
+    // namespace is process-wide.
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(feilian_exec::RELAY_HELPER_ARG))
+    {
+        feilian_exec::run_relay_helper();
+    }
+
     let args: Vec<String> = std::env::args().collect();
     let home = feilian_home();
     let subcmd = args.get(1).map(String::as_str);
@@ -226,10 +236,9 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     let cwd = std::env::current_dir()?;
     let im_enabled = feilian_im::any_enabled(&home);
     let (allow, deny) = feilian_config::sandbox_egress(&home);
-    let egress_port = feilian_gateway::Gateway::start_egress(allow, deny).await?;
-    let gateway = Arc::new(
-        feilian_gateway::Gateway::new(store, model, cwd.clone()).with_egress_port(egress_port),
-    );
+    let egress = feilian_gateway::Gateway::start_egress(&home, allow, deny).await?;
+    let gateway =
+        Arc::new(feilian_gateway::Gateway::new(store, model, cwd.clone()).with_egress(egress));
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
 
     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();

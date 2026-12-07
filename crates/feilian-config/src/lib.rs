@@ -150,14 +150,14 @@ pub struct SandboxSection {
     /// paths that turn a prompt injection into an exfiltration.
     #[serde(default)]
     pub network: bool,
-    /// Domain allowlist. When set, the sandbox may reach only the proxy, and the
-    /// proxy may reach only these hosts.
+    /// Domain allowlist. When set, the sandbox may reach only the egress proxy, and
+    /// the proxy may reach only these hosts.
     ///
-    /// Enforced on macOS, where Seatbelt can allow outbound only to the proxy's
-    /// loopback port. Linux cannot enforce it without a user-space TCP stack, because
-    /// a network namespace with no route cannot reach a proxy, and a namespace with a
-    /// route is raw egress. Rather than degrade quietly, Linux refuses to start a turn
-    /// with this set.
+    /// Enforced on both platforms, differently: macOS allows outbound only to the
+    /// proxy's loopback port, while Linux runs the command in a network namespace
+    /// whose only route is a relay that dials the proxy (see
+    /// `docs/security-alignment.md`). A host outside the list is refused even when the
+    /// command ignores proxy environment variables.
     #[serde(default)]
     pub egress: EgressSection,
 }
