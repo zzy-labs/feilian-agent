@@ -399,14 +399,14 @@ checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
 name = "feilian-approval"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "feilian-cli"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "feilian-client",
  "feilian-config",
@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "feilian-client"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "feilian-config",
  "feilian-protocol",
@@ -437,7 +437,7 @@ dependencies = [
 
 [[package]]
 name = "feilian-config"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "apple-native-keyring-store",
  "keyring-core",
@@ -450,7 +450,7 @@ dependencies = [
 
 [[package]]
 name = "feilian-core"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "feilian-config",
  "feilian-exec",
@@ -469,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "feilian-exec"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "libc",
  "seccompiler",
@@ -479,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "feilian-gateway"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "feilian-approval",
  "feilian-config",
@@ -501,7 +501,7 @@ dependencies = [
 
 [[package]]
 name = "feilian-im"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
  "feilian-client",
@@ -525,7 +525,7 @@ dependencies = [
 
 [[package]]
 name = "feilian-memory"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "feilian-store",
  "regex",
@@ -534,14 +534,14 @@ dependencies = [
 
 [[package]]
 name = "feilian-prompts"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "feilian-protocol"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -549,7 +549,7 @@ dependencies = [
 
 [[package]]
 name = "feilian-provider"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "feilian-config",
  "reqwest",
@@ -562,7 +562,7 @@ dependencies = [
 
 [[package]]
 name = "feilian-skills"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "feilian-memory",
  "feilian-store",
@@ -571,7 +571,7 @@ dependencies = [
 
 [[package]]
 name = "feilian-store"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "rusqlite",
  "thiserror",
@@ -580,7 +580,7 @@ dependencies = [
 
 [[package]]
 name = "feilian-tools"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "feilian-config",
  "feilian-exec",
@@ -599,7 +599,7 @@ dependencies = [
 
 [[package]]
 name = "feilian-tui"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "feilian-client",
  "feilian-config",

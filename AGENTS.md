@@ -18,6 +18,7 @@ Codex is a reference for policy vocabulary and tool-shape, not a dependency (ADR
 - Web surface design (SPA, Cloudflare Access): `docs/web.md`
 - Research that drove those decisions: `docs/research/`
 - Toolchain rationale: `docs/toolchain.md`
+- Release process: `docs/releasing.md`
 
 ## Invariants
 

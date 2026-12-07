@@ -20,7 +20,10 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+# Placeholder between releases, mirroring the reference implementation: the version
+# is bumped in the release commit and a tag must agree with it, so a build from main
+# never claims to be a release.
+version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"
 rust-version = "1.99"
@@ -33,21 +36,21 @@ libc = "0.2"
 # Internal crates are added here as M0 progresses so path deps stay consistent.
 # The explicit `version` is not decorative: without it cargo-deny sees a `*`
 # wildcard dependency and the bans check fails.
-feilian-protocol = { version = "0.1.0", path = "crates/feilian-protocol" }
-feilian-config = { version = "0.1.0", path = "crates/feilian-config" }
-feilian-exec = { version = "0.1.0", path = "crates/feilian-exec" }
-feilian-store = { version = "0.1.0", path = "crates/feilian-store" }
-feilian-provider = { version = "0.1.0", path = "crates/feilian-provider" }
-feilian-tools = { version = "0.1.0", path = "crates/feilian-tools" }
-feilian-core = { version = "0.1.0", path = "crates/feilian-core" }
-feilian-approval = { version = "0.1.0", path = "crates/feilian-approval" }
-feilian-prompts = { version = "0.1.0", path = "crates/feilian-prompts" }
-feilian-skills = { version = "0.1.0", path = "crates/feilian-skills" }
-feilian-memory = { version = "0.1.0", path = "crates/feilian-memory" }
-feilian-gateway = { version = "0.1.0", path = "crates/feilian-gateway" }
-feilian-client = { version = "0.1.0", path = "crates/feilian-client" }
-feilian-im = { version = "0.1.0", path = "crates/feilian-im" }
-feilian-tui = { version = "0.1.0", path = "crates/feilian-tui" }
+feilian-protocol = { version = "0.0.0", path = "crates/feilian-protocol" }
+feilian-config = { version = "0.0.0", path = "crates/feilian-config" }
+feilian-exec = { version = "0.0.0", path = "crates/feilian-exec" }
+feilian-store = { version = "0.0.0", path = "crates/feilian-store" }
+feilian-provider = { version = "0.0.0", path = "crates/feilian-provider" }
+feilian-tools = { version = "0.0.0", path = "crates/feilian-tools" }
+feilian-core = { version = "0.0.0", path = "crates/feilian-core" }
+feilian-approval = { version = "0.0.0", path = "crates/feilian-approval" }
+feilian-prompts = { version = "0.0.0", path = "crates/feilian-prompts" }
+feilian-skills = { version = "0.0.0", path = "crates/feilian-skills" }
+feilian-memory = { version = "0.0.0", path = "crates/feilian-memory" }
+feilian-gateway = { version = "0.0.0", path = "crates/feilian-gateway" }
+feilian-client = { version = "0.0.0", path = "crates/feilian-client" }
+feilian-im = { version = "0.0.0", path = "crates/feilian-im" }
+feilian-tui = { version = "0.0.0", path = "crates/feilian-tui" }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 
 thiserror = "2"
