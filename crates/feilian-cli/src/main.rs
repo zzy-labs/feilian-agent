@@ -71,6 +71,61 @@ fn main() -> ExitCode {
     }
 }
 
+/// True when the running daemon started before this executable was built.
+fn daemon_is_stale() -> bool {
+    let home = feilian_home();
+    // No record at all means the daemon predates this mechanism, which only a
+    // stale daemon can be: every reachable daemon writes these files at startup.
+    let Ok(started) = std::fs::read_to_string(home.join("daemon.started")) else {
+        return true;
+    };
+    let Ok(started) = started.trim().parse::<u128>() else {
+        return false;
+    };
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Ok(modified) = std::fs::metadata(exe).and_then(|meta| meta.modified()) else {
+        return false;
+    };
+    let built = modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    built > started
+}
+
+/// Ask the old daemon to stop. The pid file is only trusted when the process it
+/// names still looks like our daemon.
+fn stop_stale_daemon() {
+    let home = feilian_home();
+    let Ok(pid) = std::fs::read_to_string(home.join("daemon.pid")) else {
+        return;
+    };
+    let Ok(pid) = pid.trim().parse::<u32>() else {
+        return;
+    };
+
+    #[allow(clippy::disallowed_methods)]
+    let looks_right = std::process::Command::new("ps")
+        .args(["-o", "command=", "-p", &pid.to_string()])
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).contains("feilian"))
+        .unwrap_or(false);
+    if !looks_right {
+        return;
+    }
+
+    #[allow(clippy::disallowed_methods)]
+    let _ = std::process::Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .status();
+
+    // Give it a moment to release the socket before the replacement binds.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let _ = std::fs::remove_file(home.join("feilian.sock"));
+}
+
 async fn daemon_reachable(socket: &std::path::Path) -> bool {
     tokio::net::UnixStream::connect(socket).await.is_ok()
 }
@@ -91,6 +146,14 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     }
     let model = feilian_gateway::ModelConfig::from_env()?;
     let socket = home.join("feilian.sock");
+
+    // Recorded so a client can tell whether this daemon predates its own binary.
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    let _ = std::fs::write(home.join("daemon.started"), started.to_string());
+    let _ = std::fs::write(home.join("daemon.pid"), std::process::id().to_string());
 
     println!("feilian daemon listening on {}", socket.display());
     println!("model: {} at {}", model.model, model.base_url);
@@ -192,8 +255,14 @@ async fn ensure_daemon() -> Result<(), Box<dyn Error>> {
 
     // Reachability, not existence: a daemon killed without cleaning up leaves the
     // socket file behind, and connecting to it fails with "Connection refused".
-    if daemon_reachable(&socket).await {
+    if daemon_reachable(&socket).await && !daemon_is_stale() {
         return Ok(());
+    }
+    if daemon_reachable(&socket).await {
+        // A long-lived daemon outlives a rebuild, so a rebuilt client would keep
+        // talking to the old code and wonder why its fixes do nothing.
+        eprintln!("daemon is older than this binary; restarting it");
+        stop_stale_daemon();
     }
     // A stale socket would also make the new daemon's bind fail on some systems;
     // `serve` removes it too, but doing it here keeps the failure local.
