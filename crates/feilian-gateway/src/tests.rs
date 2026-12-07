@@ -515,7 +515,17 @@ async fn injects_post_crash_issue_prompt_once_on_next_top_level_turn() {
         loop {
             let mut out = String::new();
             reader.read_line(&mut out).await.expect("resp");
-            let parsed: Response = serde_json::from_str(out.trim()).expect("parse");
+            // The connection now carries a stream of events alongside the single
+            // response, and only `Response` frames are tagged `type`. A turn that
+            // streams text therefore produces lines this test must skip rather than
+            // parse as an answer.
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(out.trim()) else {
+                continue;
+            };
+            if value.get("type").is_none() {
+                continue;
+            }
+            let parsed: Response = serde_json::from_value(value).expect("parse");
             if matches!(
                 parsed,
                 Response::TurnCompleted { .. } | Response::Error { .. }

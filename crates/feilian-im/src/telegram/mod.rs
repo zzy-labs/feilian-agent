@@ -142,7 +142,7 @@ impl TelegramAdapter {
                     }
                 }
                 Err(err) => {
-                    eprintln!("telegram getUpdates reconnecting in {backoff_secs}s: {err}");
+                    tracing::warn!(backoff_secs, error = %err, "telegram getUpdates reconnecting");
                     tokio::select! {
                         changed = shutdown.changed() => {
                             if changed.is_err() || *shutdown.borrow() {

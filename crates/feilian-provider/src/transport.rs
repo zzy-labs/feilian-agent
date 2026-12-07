@@ -78,7 +78,13 @@ impl ModelClient {
                 Err(error)
                     if attempt < self.max_retries && (error.is_connect() || error.is_timeout()) =>
                 {
-                    tokio::time::sleep(retry_delay(attempt, None)).await;
+                    let delay = retry_delay(attempt, None);
+                    tracing::warn!(
+                        attempt,
+                        delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                        "LLM request transport error; retrying"
+                    );
+                    tokio::time::sleep(delay).await;
                     attempt += 1;
                     continue;
                 }
@@ -98,7 +104,14 @@ impl ModelClient {
                         .get("retry-after")
                         .and_then(|v| v.to_str().ok()),
                 );
-                tokio::time::sleep(retry_delay(attempt, retry_after)).await;
+                let delay = retry_delay(attempt, retry_after);
+                tracing::warn!(
+                    attempt,
+                    status = status_code,
+                    delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                    "LLM HTTP status retryable; backing off"
+                );
+                tokio::time::sleep(delay).await;
                 attempt += 1;
                 continue;
             }

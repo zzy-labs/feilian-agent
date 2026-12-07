@@ -311,7 +311,7 @@ impl ImAdapter for FeishuAdapter {
                     Ok(()) if *shutdown.borrow() => return Ok(()),
                     Ok(()) => backoff_secs = 1,
                     Err(err) => {
-                        eprintln!("feishu websocket reconnecting in {backoff_secs}s: {err}");
+                        tracing::warn!(backoff_secs, error = %err, "feishu websocket reconnecting");
                         tokio::select! {
                             changed = shutdown.changed() => {
                                 if changed.is_err() || *shutdown.borrow() {

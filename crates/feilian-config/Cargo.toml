@@ -14,6 +14,7 @@ workspace = true
 # (`keyring-core`) and the per-platform stores, so the store is chosen here.
 keyring-core = "1"
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 

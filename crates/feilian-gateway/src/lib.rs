@@ -212,6 +212,7 @@ impl Gateway {
         mut shutdown: tokio::sync::watch::Receiver<bool>,
     ) -> Result<()> {
         let (listener, expected_uid) = Self::bind(socket).await?;
+        tracing::info!(socket = %socket.display(), "gateway listening");
         if let Some(tx) = ready {
             let _ = tx.send(());
         }
@@ -233,18 +234,18 @@ impl Gateway {
             match stream.peer_cred() {
                 Ok(cred) if cred.uid() == expected_uid => {}
                 Ok(_) => {
-                    eprintln!("rejected connection from unexpected uid");
+                    tracing::warn!("rejected UDS connection from unexpected uid");
                     continue;
                 }
                 Err(error) => {
-                    eprintln!("rejected connection without peer credentials: {error}");
+                    tracing::warn!(error = %error, "rejected UDS connection without peer credentials");
                     continue;
                 }
             }
             let gateway = Arc::clone(&self);
             tokio::spawn(async move {
                 if let Err(error) = gateway.handle(stream).await {
-                    eprintln!("client connection ended: {error}");
+                    tracing::debug!(error = %error, "client connection ended");
                 }
             });
         }
@@ -423,7 +424,7 @@ impl Gateway {
             return;
         };
         if let Err(error) = self.store.append_event(session_id, &payload) {
-            eprintln!("failed to persist event for {session_id}: {error}");
+            tracing::warn!(session_id = %session_id, error = %error, "failed to persist event");
         }
         if let Some((_, tx)) = origin {
             let _ = tx.send(payload.clone());

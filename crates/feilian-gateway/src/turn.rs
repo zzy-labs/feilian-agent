@@ -1,8 +1,10 @@
 //! Turn execution, event publishing, and dynamic prompt section assembly.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use feilian_approval::Policy;
 use feilian_core::{Agent, TurnControl, TurnError, TurnEvent, TurnOutcome};
@@ -11,10 +13,13 @@ use feilian_provider::ModelClient;
 use feilian_store::StoreError;
 use feilian_tools::{SubagentRunner, ToolRegistry};
 use tokio::sync::mpsc;
+use tracing::Instrument;
 
 use crate::approver::ClientApprover;
 use crate::subagent::GatewaySubagentRunner;
 use crate::{Gateway, Result, write_json};
+
+static NEXT_TURN_ID: AtomicU64 = AtomicU64::new(1);
 
 impl Gateway {
     pub(crate) async fn run_turn(
@@ -34,8 +39,11 @@ impl Gateway {
             return Ok(());
         };
 
+        let turn_id = NEXT_TURN_ID.fetch_add(1, Ordering::Relaxed);
+        let span = tracing::info_span!("turn", session_id = %session_id, turn_id);
         let result = self
             .run_turn_inner(conn_id, session_id, prompt, writer, control)
+            .instrument(span)
             .await;
 
         self.mark_finished(session_id);
@@ -51,7 +59,7 @@ impl Gateway {
         control: Arc<TurnControl>,
     ) -> Result<()> {
         let origin = conn_id.map(|id| (id, writer));
-        let workspace = self.session_workspace(session_id)?;
+        let (workspace, is_top_level) = self.session_turn_context(session_id)?;
         let agent = self.build_session_agent(
             session_id,
             &workspace,
@@ -68,8 +76,25 @@ impl Gateway {
         // Compaction runs between turns, before the new input is appended: it is
         // the only operation allowed to break the prompt-cache prefix.
         if let Err(error) = agent.compact_with_usage(session_id, observed_tokens).await {
-            eprintln!("compaction failed for {session_id}: {error}");
+            tracing::warn!(session_id = %session_id, error = %error, "compaction failed");
         }
+
+        let effective_prompt: Cow<'_, str> = if is_top_level
+            && let Some(home) = &self.model.home
+            && let Some(crash) = feilian_config::diagnostics::take_pending_crash_notice(home)
+        {
+            tracing::info!(
+                component = %crash.component,
+                location = %crash.location,
+                "injecting post-crash issue prompt into turn"
+            );
+            Cow::Owned(format!(
+                "{}\n\n{prompt}",
+                feilian_config::diagnostics::crash_issue_system_reminder(&crash)
+            ))
+        } else {
+            Cow::Borrowed(prompt)
+        };
 
         let started = ServerEvent::TurnStarted {
             session_id: session_id.to_owned(),
@@ -77,22 +102,27 @@ impl Gateway {
         self.publish(session_id, &started, origin);
 
         let outcome = self
-            .drive_turn(&agent, session_id, prompt, control, origin)
+            .drive_turn(&agent, session_id, &effective_prompt, control, origin)
             .await;
         self.finalize_turn_outcome(session_id, outcome, writer, origin);
         Ok(())
     }
 
-    pub(crate) fn session_workspace(&self, session_id: &str) -> Result<PathBuf> {
+    fn session_turn_context(&self, session_id: &str) -> Result<(PathBuf, bool)> {
         let session = self
             .store
             .session(session_id)?
             .ok_or_else(|| StoreError::SessionNotFound(session_id.to_owned()))?;
-        Ok(if session.cwd.is_empty() {
+        let workspace = if session.cwd.is_empty() {
             self.workspace.clone()
         } else {
             PathBuf::from(&session.cwd)
-        })
+        };
+        Ok((workspace, session.parent_id.is_none()))
+    }
+
+    pub(crate) fn session_workspace(&self, session_id: &str) -> Result<PathBuf> {
+        self.session_turn_context(session_id).map(|(ws, _)| ws)
     }
 
     pub(crate) fn build_session_agent(
@@ -132,7 +162,7 @@ impl Gateway {
                     .collect()
             }
             Err(error) => {
-                eprintln!("failed to build the system prompt: {error}");
+                tracing::warn!(error = %error, "failed to build the system prompt");
                 Vec::new()
             }
         };
@@ -257,10 +287,19 @@ impl Gateway {
     ) {
         match outcome {
             None | Some(Err(TurnError::Cancelled)) => {
+                tracing::info!(session_id = %session_id, "turn cancelled");
                 self.publish(session_id, &ServerEvent::TurnCancelled, origin);
                 write_json(writer, &Response::Interrupted);
             }
             Some(Ok(outcome)) => {
+                tracing::info!(
+                    session_id = %session_id,
+                    steps = outcome.steps,
+                    tools_run = outcome.tools_run,
+                    input_tokens = outcome.input_tokens,
+                    output_tokens = outcome.output_tokens,
+                    "turn completed"
+                );
                 if outcome.input_tokens > 0
                     && let Ok(mut tokens) = self.session_tokens.lock()
                 {
@@ -290,6 +329,7 @@ impl Gateway {
                 );
             }
             Some(Err(error)) => {
+                tracing::warn!(session_id = %session_id, error = %error, "turn failed");
                 let failed = ServerEvent::TurnFailed {
                     message: error.to_string(),
                 };

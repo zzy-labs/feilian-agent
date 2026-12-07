@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 feilian-client.workspace = true
+feilian-config.workspace = true
 feilian-protocol.workspace = true
 ratatui = { workspace = true }
 serde_json.workspace = true

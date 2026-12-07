@@ -5,6 +5,7 @@
 //! `feilian-client`.
 
 mod im;
+mod logging;
 
 use std::error::Error;
 use std::io::IsTerminal;
@@ -12,6 +13,11 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use feilian_client::Client;
+use feilian_config::diagnostics::{
+    clear_daemon_alive, daemon_log_path, daemon_stderr_log_path, install_panic_hook,
+    mark_daemon_alive, open_private_append, peek_pending_crash, read_last_crash, record_crash,
+    record_unclean_daemon_exit_if_needed,
+};
 use feilian_config::{CliOverrides, feilian_home};
 use feilian_protocol::{ServerEvent, TurnSummary};
 use feilian_store::Store;
@@ -19,6 +25,21 @@ use tokio::sync::mpsc;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
+    let home = feilian_home();
+    let subcmd = args.get(1).map(String::as_str);
+    let component = match subcmd {
+        Some("serve") => "daemon",
+        Some("tui") | None => "tui",
+        Some("im") => "im",
+        _ => "cli",
+    };
+    install_panic_hook(home.clone(), component);
+    let is_im_serve = subcmd == Some("im") && args.get(2).map(String::as_str) == Some("serve");
+    if is_im_serve {
+        logging::init_tracing(&daemon_log_path(&home), true);
+    } else if !matches!(subcmd, Some("serve" | "logs")) {
+        logging::init_tracing(&feilian_config::diagnostics::client_log_path(&home), false);
+    }
 
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
@@ -28,8 +49,14 @@ fn main() -> ExitCode {
         }
     };
 
-    let result = match args.get(1).map(String::as_str) {
-        Some("serve") => runtime.block_on(serve()),
+    let result = match subcmd {
+        Some("serve") => {
+            let res = runtime.block_on(serve());
+            if let Err(ref err) = res {
+                let _ = record_crash(&home, "daemon", "serve", &err.to_string());
+            }
+            res
+        }
         Some("tui") => runtime.block_on(run_tui()),
         Some("run") => match args.get(2) {
             Some(prompt) => runtime.block_on(run_once(prompt)),
@@ -48,6 +75,7 @@ fn main() -> ExitCode {
             Ok(())
         }
         Some("doctor") => runtime.block_on(doctor()),
+        Some("logs") => runtime.block_on(logging::run_logs_cmd(&args[2..])),
         Some("im") => runtime.block_on(im::run_im_cmd(&args[2..])),
         Some("config") => config_cmd(&args[2..]),
         Some("--version" | "-V" | "version") => {
@@ -92,7 +120,7 @@ fn print_version() {
 
 fn print_usage() {
     eprintln!(
-        "usage: feilian [tui|serve|run <prompt>|sessions|im <cmd>|prompt [anthropic]|doctor|config|version]"
+        "usage: feilian [tui|serve|run <prompt>|sessions|im <cmd>|logs|prompt [anthropic]|doctor|config|version]"
     );
 }
 
@@ -147,6 +175,7 @@ fn stop_stale_daemon() {
         return;
     }
 
+    clear_daemon_alive(&home);
     #[allow(clippy::disallowed_methods)]
     let _ = std::process::Command::new("kill")
         .args(["-TERM", &pid.to_string()])
@@ -164,6 +193,8 @@ async fn daemon_reachable(socket: &std::path::Path) -> bool {
 async fn serve() -> Result<(), Box<dyn Error>> {
     let home = feilian_home();
     std::fs::create_dir_all(&home)?;
+    logging::init_tracing(&daemon_log_path(&home), true);
+    let _ = record_unclean_daemon_exit_if_needed(&home);
 
     let store = Arc::new(Store::open(home.join("state.db"))?);
 
@@ -172,7 +203,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     match feilian_skills::sync(&store, &skills_dir) {
         Ok(0) => {}
         Ok(count) => println!("indexed {count} skill(s) from {}", skills_dir.display()),
-        Err(error) => eprintln!("failed to index skills: {error}"),
+        Err(error) => tracing::warn!(error = %error, "failed to index skills"),
     }
     let model = feilian_gateway::ModelConfig::load(&home)?;
     let socket = home.join("feilian.sock");
@@ -184,6 +215,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         .unwrap_or_default();
     let _ = std::fs::write(home.join("daemon.started"), started.to_string());
     let _ = std::fs::write(home.join("daemon.pid"), std::process::id().to_string());
+    mark_daemon_alive(&home);
 
     println!("feilian daemon listening on {}", socket.display());
     println!(
@@ -214,10 +246,36 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         let rx = shutdown_rx.clone();
         tokio::spawn(async move {
             if let Err(err) = feilian_im::run(&home_clone, &sock_clone, cwd, rx).await {
-                eprintln!("IM gateway exited: {err}");
+                tracing::error!(error = %err, "IM gateway exited");
             }
         })
     });
+
+    wait_for_daemon_stop(&shutdown_tx, gw_task).await?;
+    if let Some(task) = im_task {
+        let _ = task.await;
+    }
+    clear_daemon_alive(&home);
+    Ok(())
+}
+
+async fn wait_for_daemon_stop(
+    shutdown_tx: &tokio::sync::watch::Sender<bool>,
+    gw_task: tokio::task::JoinHandle<feilian_gateway::Result<()>>,
+) -> Result<(), Box<dyn Error>> {
+    #[cfg(unix)]
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    #[cfg(not(unix))]
+    let mut sigterm = std::future::pending::<()>();
+
+    #[cfg(unix)]
+    let wait_term = async {
+        sigterm.recv().await;
+    };
+    #[cfg(not(unix))]
+    let wait_term = async {
+        sigterm.await;
+    };
 
     tokio::select! {
         res = gw_task => {
@@ -227,9 +285,9 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         _ = tokio::signal::ctrl_c() => {
             let _ = shutdown_tx.send(true);
         }
-    }
-    if let Some(task) = im_task {
-        let _ = task.await;
+        _ = wait_term => {
+            let _ = shutdown_tx.send(true);
+        }
     }
     Ok(())
 }
@@ -354,6 +412,13 @@ async fn doctor() -> Result<(), Box<dyn Error>> {
             println!("config:       error ({error})");
         }
     }
+    println!("logs:         {}", daemon_log_path(&home).display());
+    if let Some(crash) = peek_pending_crash(&home).or_else(|| read_last_crash(&home)) {
+        println!(
+            "last_crash:   {} ({}: {}) — run `feilian logs --crash`",
+            crash.component, crash.location, crash.message
+        );
+    }
     im::print_doctor_im(&home);
     Ok(())
 }
@@ -386,7 +451,8 @@ fn config_cmd(args: &[String]) -> Result<(), Box<dyn Error>> {
 /// The architecture promises this: a client should not require the user to know
 /// that a daemon exists, let alone to start one in another terminal.
 async fn ensure_daemon() -> Result<(), Box<dyn Error>> {
-    let socket = feilian_home().join("feilian.sock");
+    let home = feilian_home();
+    let socket = home.join("feilian.sock");
 
     // Reachability, not existence: a daemon killed without cleaning up leaves the
     // socket file behind, and connecting to it fails with "Connection refused".
@@ -398,10 +464,20 @@ async fn ensure_daemon() -> Result<(), Box<dyn Error>> {
         // talking to the old code and wonder why its fixes do nothing.
         eprintln!("daemon is older than this binary; restarting it");
         stop_stale_daemon();
+    } else {
+        let _ = record_unclean_daemon_exit_if_needed(&home);
     }
     // A stale socket would also make the new daemon's bind fail on some systems;
     // `serve` removes it too, but doing it here keeps the failure local.
     let _ = std::fs::remove_file(&socket);
+
+    let stderr_path = daemon_stderr_log_path(&home);
+    let stdout_stdio = open_private_append(&stderr_path)
+        .map(std::process::Stdio::from)
+        .unwrap_or_else(|_| std::process::Stdio::null());
+    let stderr_stdio = open_private_append(&stderr_path)
+        .map(std::process::Stdio::from)
+        .unwrap_or_else(|_| std::process::Stdio::null());
 
     // Spawning our own daemon is not a tool execution: it must not be sandboxed,
     // and it inherits this process's environment (which is where the API key is).
@@ -409,8 +485,8 @@ async fn ensure_daemon() -> Result<(), Box<dyn Error>> {
     let child = std::process::Command::new(std::env::current_exe()?)
         .arg("serve")
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdout(stdout_stdio)
+        .stderr(stderr_stdio)
         .spawn();
 
     match child {
@@ -433,7 +509,7 @@ async fn ensure_daemon() -> Result<(), Box<dyn Error>> {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     Err(format!(
-        "the daemon did not come up on {}; run `feilian serve` to see why",
+        "the daemon did not come up on {}; run `feilian logs --stderr` or `feilian serve` to see why",
         socket.display()
     )
     .into())

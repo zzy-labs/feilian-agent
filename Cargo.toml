@@ -27,6 +27,9 @@ rust-version = "1.99"
 repository = "https://github.com/zzy-labs/feilian-agent"
 
 [workspace.dependencies]
+# Linux syscall filtering; builds the classic-BPF program bwrap's --seccomp reads.
+seccompiler = "0.5"
+libc = "0.2"
 # Internal crates are added here as M0 progresses so path deps stay consistent.
 # The explicit `version` is not decorative: without it cargo-deny sees a `*`
 # wildcard dependency and the bans check fails.
@@ -63,6 +66,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 tokio-tungstenite = { version = "0.26", default-features = false, features = ["rustls-tls-webpki-roots", "connect", "handshake"] }
 futures-util = "0.3"
 base64 = "0.22"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std", "ansi"] }
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn" }

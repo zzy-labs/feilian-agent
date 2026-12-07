@@ -111,9 +111,10 @@ impl ImRouter {
             let rx = shutdown.clone();
             adapter_tasks.spawn(async move {
                 if let Err(err) = adapter.run(tx, rx).await {
-                    eprintln!(
-                        "IM adapter {} stopped with error: {err}",
-                        adapter.platform().as_str()
+                    tracing::error!(
+                        platform = adapter.platform().as_str(),
+                        error = %err,
+                        "IM adapter exited with error"
                     );
                 }
             });
@@ -138,7 +139,7 @@ impl ImRouter {
                     let inner = Arc::clone(&self.inner);
                     work_tasks.spawn(async move {
                         if let Err(err) = inner.handle_event(event).await {
-                            eprintln!("IM router event error: {err}");
+                            tracing::warn!(error = %err, "IM router event error");
                         }
                     });
                 }
@@ -147,12 +148,12 @@ impl ImRouter {
 
         while let Some(res) = work_tasks.join_next().await {
             if let Err(err) = res {
-                eprintln!("IM task panicked: {err}");
+                tracing::error!(error = %err, "IM worker task panicked");
             }
         }
         while let Some(res) = adapter_tasks.join_next().await {
             if let Err(err) = res {
-                eprintln!("IM adapter task panicked: {err}");
+                tracing::error!(error = %err, "IM adapter task panicked");
             }
         }
         Ok(())

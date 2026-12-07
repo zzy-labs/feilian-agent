@@ -188,6 +188,14 @@ pub async fn run() -> Result<()> {
     // Rebuild what happened before this client connected.
     state.entries = load_entries(&mut client, &session.id).await;
     state.push_status(format!("session {}", session.id));
+    if let Some(crash) =
+        feilian_config::diagnostics::peek_pending_crash(&feilian_config::feilian_home())
+    {
+        state.push_status(format!(
+            "previous crash ({}) — send a message to review/file a GitHub issue, or run `feilian logs --crash`",
+            crash.location
+        ));
+    }
 
     let (key_tx, mut key_rx) = mpsc::unbounded_channel::<Event>();
     std::thread::spawn(move || {
