@@ -23,6 +23,7 @@ allow = [
     "Zlib",
     "MPL-2.0",
     "CC0-1.0",
+    "CDLA-Permissive-2.0",   # Mozilla root certificate data (webpki-roots)
     "Unlicense",
 ]
 confidence-threshold = 0.93
@@ -37,3 +38,27 @@ unknown-git = "allow"   # codex crates come from git pinned to a fixed rev
 
 [advisories]
 yanked = "warn"
+# TEMPORARY, and not a resolution. All of these arrive through
+# codex-sandboxing -> codex-network-proxy -> rama-dns -> hickory-proto 0.25.2,
+# plus the unmaintained chrono advisory. The fix is to remove that dependency
+# subtree, not to extend this list. See docs/decisions/0001-sandbox-dependency.md.
+ignore = [
+    "RUSTSEC-2026-0118", # hickory-proto: DNSSEC validation
+    "RUSTSEC-2026-0119", # hickory-proto: DNSSEC validation
+    "RUSTSEC-2026-0487", # hickory-proto: zone file parsing
+    "RUSTSEC-2026-0489", # hickory-proto: message encoding
+    "RUSTSEC-2026-0490", # hickory-proto: SVCB/HTTPS parsing
+    "RUSTSEC-2026-0491", # hickory-proto: SVCB/HTTPS parsing
+    "RUSTSEC-2026-0504", # hickory-proto: DNS message handling
+    "RUSTSEC-2026-0505", # hickory-proto: DNS message handling
+    "RUSTSEC-2026-0511", # hickory-proto: DNSSEC validation
+    "RUSTSEC-2026-0512", # hickory-proto: DNSSEC validation
+    "RUSTSEC-2026-0514", # hickory-proto: DNSSEC validation
+    "RUSTSEC-2026-0530", # hickory-proto: DNS message handling
+    "RUSTSEC-2026-0531", # hickory-proto: DNS message handling
+    "RUSTSEC-2026-0532", # hickory-proto: DNS message handling
+    "RUSTSEC-2026-0543", # chrono: unmaintained
+    "RUSTSEC-2026-0549", # hickory-proto: DNS message handling
+    "RUSTSEC-2026-0550", # hickory-proto: DNS message handling
+    "RUSTSEC-2026-0551", # hickory-proto: DNS message handling
+]

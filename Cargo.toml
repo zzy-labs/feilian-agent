@@ -25,11 +25,12 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 
 # Codex foundation crates. Pinned to a commit rev: they are unpublished (0.0.0)
-# and have no semver. Upgrading the rev means re-checking the pins below.
-codex-protocol = { git = "https://github.com/openai/codex", rev = "7abbad450424bcafeb70af1a0f4664dda42b90c6" }
-codex-sandboxing = { git = "https://github.com/openai/codex", rev = "7abbad450424bcafeb70af1a0f4664dda42b90c6" }
-codex-utils-path-uri = { git = "https://github.com/openai/codex", rev = "7abbad450424bcafeb70af1a0f4664dda42b90c6" }
-codex-utils-pty = { git = "https://github.com/openai/codex", rev = "7abbad450424bcafeb70af1a0f4664dda42b90c6" }
+# and have no semver. The explicit `version` keeps cargo-deny from reading these
+# as wildcard dependencies. Upgrading the rev means re-checking the pins below.
+codex-protocol = { version = "0.0.0", git = "https://github.com/openai/codex", rev = "7abbad450424bcafeb70af1a0f4664dda42b90c6" }
+codex-sandboxing = { version = "0.0.0", git = "https://github.com/openai/codex", rev = "7abbad450424bcafeb70af1a0f4664dda42b90c6" }
+codex-utils-path-uri = { version = "0.0.0", git = "https://github.com/openai/codex", rev = "7abbad450424bcafeb70af1a0f4664dda42b90c6" }
+codex-utils-pty = { version = "0.0.0", git = "https://github.com/openai/codex", rev = "7abbad450424bcafeb70af1a0f4664dda42b90c6" }
 
 # Codex's own workspace carries these patches; `[patch]` does not propagate to
 # consumers, so they must be replicated here. Keep the revs in sync with the
