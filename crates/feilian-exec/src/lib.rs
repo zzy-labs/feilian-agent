@@ -83,7 +83,11 @@ pub async fn run_sandboxed(request: ExecRequest) -> Result<ExecOutput, ExecError
         .envs(&request.env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        // Cancelling a turn drops this future. Without this, the sandboxed
+        // child keeps running after the user hits interrupt, which is exactly
+        // the failure mode an interrupt is supposed to prevent.
+        .kill_on_drop(true);
 
     let output = command.output().await?;
 
@@ -221,6 +225,66 @@ mod tests {
 
         assert!(status.success(), "control command failed on its own");
         assert!(created, "control command did not write the probe file");
+    }
+
+    /// Regression: cancelling a turn drops the future, and the sandboxed child
+    /// must die with it. Leaving it running is what an interrupt is meant to
+    /// prevent.
+    #[tokio::test]
+    async fn dropping_the_future_kills_the_sandboxed_child() {
+        let workspace = workspace();
+        let pid_file = workspace.path().join("child.pid");
+
+        // Boxed so `drop` actually drops the future: `tokio::pin!` would leave
+        // it alive in a hidden stack slot, and the test would pass for the
+        // wrong reason on a machine with spare processes.
+        let mut future = Box::pin(run_sandboxed(ExecRequest {
+            program: "/bin/sh".to_owned(),
+            args: vec![
+                "-c".to_owned(),
+                format!("echo $$ > {}; exec sleep 30", pid_file.display()),
+            ],
+            cwd: workspace.path().to_path_buf(),
+            env: HashMap::new(),
+        }));
+
+        // Poll until the child has announced itself, then cancel.
+        let pid = loop {
+            if let Ok(text) = std::fs::read_to_string(&pid_file)
+                && let Ok(pid) = text.trim().parse::<u32>()
+            {
+                break pid;
+            }
+            tokio::select! {
+                _ = &mut future => panic!("command exited before it could be cancelled"),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {}
+            }
+        };
+
+        drop(future);
+
+        for _ in 0..40 {
+            if !process_is_alive(pid) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("sandboxed child {pid} survived the cancelled turn");
+    }
+
+    /// A zombie is dead for our purposes: the process is gone, only its exit
+    /// status waits to be reaped, and nothing we dropped could reap it.
+    #[allow(clippy::disallowed_methods)] // checking liveness is the point
+    fn process_is_alive(pid: u32) -> bool {
+        let output = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output();
+        let Ok(output) = output else {
+            return false;
+        };
+        let stat = String::from_utf8_lossy(&output.stdout);
+        let stat = stat.trim();
+        !stat.is_empty() && !stat.starts_with('Z')
     }
 
     fn probe_path() -> PathBuf {

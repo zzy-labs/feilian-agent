@@ -19,6 +19,8 @@ LAYERS = {
     "feilian-config": 0,
     "feilian-store": 0,
     "feilian-provider": 0,
+    # Wire client: depends only on the protocol crate.
+    "feilian-client": 0,
     "feilian-exec": 0,
     # Capability layer built on the foundations.
     "feilian-skills": 1,

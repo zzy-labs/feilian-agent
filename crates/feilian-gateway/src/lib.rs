@@ -8,7 +8,7 @@
 //! handled sequentially: a client that starts a turn receives that turn's events
 //! on the same stream, then a final response.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -21,7 +21,7 @@ use feilian_store::{NewSession, Store, StoreError};
 use feilian_tools::ToolRegistry;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GatewayError {
@@ -55,10 +55,14 @@ impl ModelConfig {
                 "OPENROUTER_API_KEY",
                 "nvidia/nemotron-3-ultra-550b-a55b:free",
             ),
+            // `/v1` is the API version, not the model version. Names come from
+            // GET /models: deepseek-flash (V4.1-Flash, 1M ctx) is the current
+            // general-purpose model. deepseek-v4-pro answers plain chat with an
+            // empty body, so it is not a safe default.
             "deepseek" => (
                 "https://api.deepseek.com/v1",
                 "DEEPSEEK_API_KEY",
-                "deepseek-chat",
+                "deepseek-flash",
             ),
             other => {
                 return Err(GatewayError::Io(std::io::Error::new(
@@ -88,9 +92,9 @@ pub struct Gateway {
     store: Arc<Store>,
     model: ModelConfig,
     workspace: PathBuf,
-    /// Sessions with an in-flight turn. A second turn on the same session is
-    /// rejected rather than interleaved.
-    running: std::sync::Mutex<HashSet<String>>,
+    /// In-flight turns, keyed by session. The notify handle is how a second
+    /// connection stops one; its presence also rejects a concurrent turn.
+    running: std::sync::Mutex<HashMap<String, Arc<Notify>>>,
 }
 
 impl Gateway {
@@ -99,7 +103,7 @@ impl Gateway {
             store,
             model,
             workspace: workspace.into(),
-            running: std::sync::Mutex::new(HashSet::new()),
+            running: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -256,6 +260,19 @@ impl Gateway {
             Request::TurnStart { session_id, prompt } => {
                 self.run_turn(&session_id, &prompt, writer).await?
             }
+
+            Request::TurnInterrupt { session_id } => {
+                if self.interrupt(&session_id) {
+                    write_json(writer, &Response::Interrupted);
+                } else {
+                    write_json(
+                        writer,
+                        &Response::Error {
+                            message: format!("no turn in flight for session {session_id}"),
+                        },
+                    );
+                }
+            }
         }
         Ok(())
     }
@@ -266,7 +283,7 @@ impl Gateway {
         prompt: &str,
         writer: &mpsc::UnboundedSender<String>,
     ) -> Result<()> {
-        if !self.mark_running(session_id) {
+        let Some(cancel) = self.mark_running(session_id) else {
             write_json(
                 writer,
                 &Response::Error {
@@ -274,9 +291,11 @@ impl Gateway {
                 },
             );
             return Ok(());
-        }
+        };
 
-        let result = self.run_turn_inner(session_id, prompt, writer).await;
+        let result = self
+            .run_turn_inner(session_id, prompt, writer, cancel)
+            .await;
 
         self.mark_finished(session_id);
         result
@@ -287,6 +306,7 @@ impl Gateway {
         session_id: &str,
         prompt: &str,
         writer: &mpsc::UnboundedSender<String>,
+        cancel: Arc<Notify>,
     ) -> Result<()> {
         let agent = Agent::new(
             ChatCompletionsClient::new(&self.model.base_url, &self.model.api_key),
@@ -318,6 +338,11 @@ impl Gateway {
         let turn = agent.run_turn_with_events(session_id, prompt, sink);
         tokio::pin!(turn);
 
+        // Cancelling drops the turn future, which aborts the in-flight model
+        // request and any running tool.
+        let cancelled = cancel.notified();
+        tokio::pin!(cancelled);
+
         let outcome = loop {
             tokio::select! {
                 maybe_event = rx.recv() => {
@@ -325,7 +350,8 @@ impl Gateway {
                         self.publish(session_id, &event, writer);
                     }
                 }
-                result = &mut turn => break result,
+                result = &mut turn => break Some(result),
+                _ = &mut cancelled => break None,
             }
         };
 
@@ -333,6 +359,13 @@ impl Gateway {
         while let Ok(event) = rx.try_recv() {
             self.publish(session_id, &event, writer);
         }
+
+        let Some(outcome) = outcome else {
+            let stopped = ServerEvent::TurnCancelled;
+            self.publish(session_id, &stopped, writer);
+            write_json(writer, &Response::Interrupted);
+            return Ok(());
+        };
 
         match outcome {
             Ok(outcome) => {
@@ -387,16 +420,41 @@ impl Gateway {
         write_json(writer, event);
     }
 
-    fn mark_running(&self, session_id: &str) -> bool {
+    /// Register a turn, returning its cancel handle. `None` means the session
+    /// already has one in flight.
+    fn mark_running(&self, session_id: &str) -> Option<Arc<Notify>> {
         match self.running.lock() {
-            Ok(mut running) => running.insert(session_id.to_owned()),
-            Err(_) => false,
+            Ok(mut running) => {
+                if running.contains_key(session_id) {
+                    return None;
+                }
+                let notify = Arc::new(Notify::new());
+                running.insert(session_id.to_owned(), Arc::clone(&notify));
+                Some(notify)
+            }
+            Err(_) => None,
         }
     }
 
     fn mark_finished(&self, session_id: &str) {
         if let Ok(mut running) = self.running.lock() {
             running.remove(session_id);
+        }
+    }
+
+    /// Wake the turn on `session_id`, if any.
+    fn interrupt(&self, session_id: &str) -> bool {
+        let notify = self
+            .running
+            .lock()
+            .ok()
+            .and_then(|running| running.get(session_id).cloned());
+        match notify {
+            Some(notify) => {
+                notify.notify_waiters();
+                true
+            }
+            None => false,
         }
     }
 }

@@ -8,6 +8,8 @@ members = [
     "crates/feilian-tools",
     "crates/feilian-core",
     "crates/feilian-gateway",
+    "crates/feilian-client",
+    "crates/feilian-tui",
     "crates/feilian-cli",
 ]
 
@@ -29,6 +31,9 @@ feilian-provider = { version = "0.1.0", path = "crates/feilian-provider" }
 feilian-tools = { version = "0.1.0", path = "crates/feilian-tools" }
 feilian-core = { version = "0.1.0", path = "crates/feilian-core" }
 feilian-gateway = { version = "0.1.0", path = "crates/feilian-gateway" }
+feilian-client = { version = "0.1.0", path = "crates/feilian-client" }
+feilian-tui = { version = "0.1.0", path = "crates/feilian-tui" }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 
 thiserror = "2"
 rusqlite = { version = "0.43", features = ["bundled"] }
@@ -36,7 +41,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 uuid = { version = "1", features = ["v4"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "net"] }
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn" }

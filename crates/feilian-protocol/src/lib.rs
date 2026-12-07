@@ -41,18 +41,39 @@ pub enum Request {
         session_id: String,
         from_seq: i64,
     },
+    /// Stop the turn currently running on this session.
+    ///
+    /// Sent on a second connection: the connection that started the turn is
+    /// busy streaming it and cannot also carry this request.
+    TurnInterrupt {
+        session_id: String,
+    },
 }
 
 /// The answer to a [`Request`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
-    Initialized { protocol_version: u32 },
-    Session { session: SessionInfo },
-    Sessions { sessions: Vec<SessionInfo> },
-    TurnCompleted { outcome: TurnSummary },
-    Events { events: Vec<StoredEvent> },
-    Error { message: String },
+    Initialized {
+        protocol_version: u32,
+    },
+    Session {
+        session: SessionInfo,
+    },
+    Sessions {
+        sessions: Vec<SessionInfo>,
+    },
+    TurnCompleted {
+        outcome: TurnSummary,
+    },
+    Events {
+        events: Vec<StoredEvent>,
+    },
+    /// The interrupt was delivered to a running turn.
+    Interrupted,
+    Error {
+        message: String,
+    },
 }
 
 /// A session as a client sees it.
@@ -109,6 +130,8 @@ pub enum ServerEvent {
     TurnFailed {
         message: String,
     },
+    /// The user stopped the turn before it finished.
+    TurnCancelled,
     #[serde(other)]
     Unknown,
 }

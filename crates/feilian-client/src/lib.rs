@@ -1,0 +1,221 @@
+//! Client for the Feilian daemon.
+//!
+//! Shared by the CLI and the TUI so there is exactly one implementation of the
+//! wire protocol on the client side. Everything is async; UIs decide how to
+//! consume it.
+
+use std::path::{Path, PathBuf};
+
+use feilian_protocol::{PROTOCOL_VERSION, Request, Response, ServerEvent, SessionInfo};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
+use tokio::sync::mpsc;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ClientError {
+    #[error("cannot reach the daemon at {path}: {source}\nstart it with `feilian serve`")]
+    Connect {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("i/o error talking to the daemon")]
+    Io(#[from] std::io::Error),
+    #[error("the daemon closed the connection")]
+    Closed,
+    #[error("malformed message from the daemon")]
+    Decode(#[from] serde_json::Error),
+    #[error("daemon error: {0}")]
+    Daemon(String),
+    #[error("daemon speaks protocol v{daemon}, client speaks v{client}")]
+    ProtocolMismatch { client: u32, daemon: u32 },
+    #[error("turn cancelled")]
+    Interrupted,
+}
+
+pub type Result<T> = std::result::Result<T, ClientError>;
+
+/// One connection to the daemon.
+pub struct Client {
+    stream: BufReader<UnixStream>,
+}
+
+impl Client {
+    /// Connect using the default socket under `FEILIAN_HOME`.
+    pub async fn connect_default() -> Result<Self> {
+        let path = default_socket();
+        Self::connect(&path).await
+    }
+
+    pub async fn connect(socket: &Path) -> Result<Self> {
+        let stream = UnixStream::connect(socket)
+            .await
+            .map_err(|source| ClientError::Connect {
+                path: socket.to_path_buf(),
+                source,
+            })?;
+        let mut client = Self {
+            stream: BufReader::new(stream),
+        };
+        client.handshake().await?;
+        Ok(client)
+    }
+
+    async fn handshake(&mut self) -> Result<()> {
+        let response = self
+            .call(Request::Initialize {
+                client: format!("feilian-client/{}", env!("CARGO_PKG_VERSION")),
+                protocol_version: PROTOCOL_VERSION,
+            })
+            .await?;
+
+        match response {
+            Response::Initialized { protocol_version } if protocol_version == PROTOCOL_VERSION => {
+                Ok(())
+            }
+            Response::Initialized { protocol_version } => Err(ClientError::ProtocolMismatch {
+                client: PROTOCOL_VERSION,
+                daemon: protocol_version,
+            }),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected handshake response: {other:?}"
+            ))),
+        }
+    }
+
+    pub async fn create_session(&mut self, title: String, cwd: String) -> Result<SessionInfo> {
+        match self.call(Request::SessionCreate { title, cwd }).await? {
+            Response::Session { session } => Ok(session),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
+    pub async fn list_sessions(&mut self) -> Result<Vec<SessionInfo>> {
+        match self.call(Request::SessionList).await? {
+            Response::Sessions { sessions } => Ok(sessions),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
+    /// Replay persisted events from `from_seq` (inclusive).
+    pub async fn events_since(
+        &mut self,
+        session_id: &str,
+        from_seq: i64,
+    ) -> Result<Vec<feilian_protocol::StoredEvent>> {
+        match self
+            .call(Request::SessionEvents {
+                session_id: session_id.to_owned(),
+                from_seq,
+            })
+            .await?
+        {
+            Response::Events { events } => Ok(events),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
+    /// Start a turn and push events into `events` until the turn finishes.
+    ///
+    /// Returns the final summary. Events arrive in order; the channel closes
+    /// when the turn ends.
+    pub async fn run_turn(
+        &mut self,
+        session_id: &str,
+        prompt: &str,
+        events: mpsc::UnboundedSender<ServerEvent>,
+    ) -> Result<feilian_protocol::TurnSummary> {
+        self.send(Request::TurnStart {
+            session_id: session_id.to_owned(),
+            prompt: prompt.to_owned(),
+        })
+        .await?;
+
+        loop {
+            let line = self.read_line().await?;
+            let value: serde_json::Value = serde_json::from_str(line.trim())?;
+
+            if value.get("event").is_some() {
+                let event: ServerEvent = serde_json::from_value(value)?;
+                // A dropped receiver means the UI went away; stop cleanly.
+                let _ = events.send(event);
+                continue;
+            }
+
+            match serde_json::from_value::<Response>(value)? {
+                Response::TurnCompleted { outcome } => return Ok(outcome),
+                Response::Interrupted => return Err(ClientError::Interrupted),
+                Response::Error { message } => return Err(ClientError::Daemon(message)),
+                other => {
+                    return Err(ClientError::Daemon(format!(
+                        "unexpected response: {other:?}"
+                    )));
+                }
+            }
+        }
+    }
+
+    /// Stop the turn running on `session_id`.
+    ///
+    /// Must be sent on its own connection: the connection carrying the turn is
+    /// busy reading that turn's event stream.
+    pub async fn interrupt(&mut self, session_id: &str) -> Result<()> {
+        match self
+            .call(Request::TurnInterrupt {
+                session_id: session_id.to_owned(),
+            })
+            .await?
+        {
+            Response::Interrupted => Ok(()),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
+    async fn call(&mut self, request: Request) -> Result<Response> {
+        self.send(request).await?;
+        let line = self.read_line().await?;
+        Ok(serde_json::from_str(line.trim())?)
+    }
+
+    async fn send(&mut self, request: Request) -> Result<()> {
+        let mut line = serde_json::to_string(&request)?;
+        line.push('\n');
+        self.stream.get_mut().write_all(line.as_bytes()).await?;
+        self.stream.get_mut().flush().await?;
+        Ok(())
+    }
+
+    async fn read_line(&mut self) -> Result<String> {
+        let mut line = String::new();
+        if self.stream.read_line(&mut line).await? == 0 {
+            return Err(ClientError::Closed);
+        }
+        Ok(line)
+    }
+}
+
+/// Socket path used when the caller does not name one.
+pub fn default_socket() -> PathBuf {
+    home().join("feilian.sock")
+}
+
+fn home() -> PathBuf {
+    if let Ok(home) = std::env::var("FEILIAN_HOME") {
+        return PathBuf::from(home);
+    }
+    let base = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
+    PathBuf::from(base).join(".feilian")
+}
