@@ -150,7 +150,10 @@ pub type Result<T> = std::result::Result<T, TuiError>;
 pub async fn run() -> Result<()> {
     let mut client = Client::connect_default().await?;
     let cwd = std::env::current_dir()?.display().to_string();
-    let session = client.create_session("tui session".to_owned(), cwd).await?;
+    // The TUI can show an approval prompt, so the daemon may ask.
+    let session = client
+        .create_session("tui session".to_owned(), cwd, true)
+        .await?;
 
     let mut state = AppState {
         session_id: session.id.clone(),
@@ -283,7 +286,7 @@ async fn event_loop(
                         tokio::spawn(async move {
                             if let Ok(mut control) = Client::connect_default().await
                                 && let Ok(session) =
-                                    control.create_session("tui session".to_owned(), cwd).await
+                                    control.create_session("tui session".to_owned(), cwd, true).await
                             {
                                 let _ = updates.send(SessionUpdate::Created(session));
                             }

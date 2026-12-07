@@ -105,6 +105,8 @@ async fn run_once(prompt: &str) -> Result<(), Box<dyn Error>> {
         .create_session(
             prompt.chars().take(60).collect(),
             std::env::current_dir()?.display().to_string(),
+            // `run` is headless: it cannot answer an approval prompt.
+            false,
         )
         .await?;
 

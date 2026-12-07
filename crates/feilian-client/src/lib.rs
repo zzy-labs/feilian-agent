@@ -84,8 +84,22 @@ impl Client {
         }
     }
 
-    pub async fn create_session(&mut self, title: String, cwd: String) -> Result<SessionInfo> {
-        match self.call(Request::SessionCreate { title, cwd }).await? {
+    /// `interactive` tells the daemon whether this client can answer approval
+    /// prompts; a headless caller should pass `false`.
+    pub async fn create_session(
+        &mut self,
+        title: String,
+        cwd: String,
+        interactive: bool,
+    ) -> Result<SessionInfo> {
+        match self
+            .call(Request::SessionCreate {
+                title,
+                cwd,
+                interactive: Some(interactive),
+            })
+            .await?
+        {
             Response::Session { session } => Ok(session),
             Response::Error { message } => Err(ClientError::Daemon(message)),
             other => Err(ClientError::Daemon(format!(

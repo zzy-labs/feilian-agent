@@ -145,14 +145,30 @@ pub enum ApprovalMode {
 }
 
 impl ApprovalMode {
-    /// `FEILIAN_APPROVAL_MODE=default|auto|dont_ask|bypass`.
-    pub fn from_env() -> Self {
+    /// `FEILIAN_APPROVAL_MODE=default|auto|dont_ask|bypass`, or `None` to let the
+    /// session's own capability decide.
+    pub fn from_env() -> Option<Self> {
         match std::env::var("FEILIAN_APPROVAL_MODE").as_deref() {
-            Ok("auto") => Self::Auto,
-            Ok("dont_ask") | Ok("dont-ask") => Self::DontAsk,
-            Ok("bypass") => Self::Bypass,
-            _ => Self::Default,
+            Ok("auto") => Some(Self::Auto),
+            Ok("dont_ask") | Ok("dont-ask") => Some(Self::DontAsk),
+            Ok("bypass") => Some(Self::Bypass),
+            Ok("default") => Some(Self::Default),
+            _ => None,
         }
+    }
+
+    /// An explicit environment setting wins; otherwise a client that can answer
+    /// prompts gets asked, and one that cannot gets the classifier.
+    ///
+    /// Inferring this from the client beats making every headless caller pass a
+    /// flag: forgetting the flag would otherwise mean a turn that silently waits
+    /// for a human who is not there.
+    pub fn for_session(interactive: bool) -> Self {
+        Self::from_env().unwrap_or(if interactive {
+            Self::Default
+        } else {
+            Self::Auto
+        })
     }
 }
 
@@ -272,6 +288,8 @@ pub struct Gateway {
     approvals: Arc<ApprovalRegistry>,
     /// `None` disables automated review and sends every ambiguous call to a human.
     judge: Option<Arc<dyn Judge>>,
+    /// Approval mode per session, decided when the session is created.
+    session_modes: std::sync::Mutex<HashMap<String, ApprovalMode>>,
 }
 
 impl Gateway {
@@ -284,6 +302,7 @@ impl Gateway {
             running: std::sync::Mutex::new(HashMap::new()),
             approvals: Arc::new(ApprovalRegistry::default()),
             judge,
+            session_modes: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -380,7 +399,12 @@ impl Gateway {
                 );
             }
 
-            Request::SessionCreate { title, cwd } => {
+            Request::SessionCreate {
+                title,
+                cwd,
+                interactive,
+            } => {
+                let mode = ApprovalMode::for_session(interactive.unwrap_or(true));
                 let session = self.store.create_session(NewSession {
                     title,
                     cwd,
@@ -388,6 +412,9 @@ impl Gateway {
                     model: Some(self.model.model.clone()),
                     parent_id: None,
                 })?;
+                if let Ok(mut modes) = self.session_modes.lock() {
+                    modes.insert(session.id.clone(), mode);
+                }
                 write_json(
                     writer,
                     &Response::Session {
@@ -558,7 +585,12 @@ impl Gateway {
             approvals: Arc::clone(&self.approvals),
             writer: writer.clone(),
             judge: self.judge.clone(),
-            mode: ApprovalMode::from_env(),
+            mode: self
+                .session_modes
+                .lock()
+                .ok()
+                .and_then(|modes| modes.get(session_id).copied())
+                .unwrap_or(ApprovalMode::Default),
         }));
 
         let (tx, mut rx) = mpsc::unbounded_channel::<ServerEvent>();

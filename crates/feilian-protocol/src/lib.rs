@@ -26,6 +26,10 @@ pub enum Request {
     SessionCreate {
         title: String,
         cwd: String,
+        /// Whether this client can answer approval prompts. `None` means "assume
+        /// yes", so an older client keeps its previous behaviour.
+        #[serde(default)]
+        interactive: Option<bool>,
     },
     SessionList,
     SessionResume {
