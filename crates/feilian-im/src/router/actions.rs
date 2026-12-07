@@ -140,7 +140,11 @@ impl RouterInner {
         };
         let interactive = self.is_interactive(target.platform);
         let session = client
-            .create_session(title, self.default_cwd.display().to_string(), interactive)
+            .create_session(
+                title,
+                self.cwd_for(target.platform).display().to_string(),
+                interactive,
+            )
             .await?;
         client
             .im_binding_set(

@@ -38,7 +38,14 @@ pub struct ImRouter {
 
 pub(super) struct RouterInner {
     pub(super) socket: PathBuf,
+    /// Fallback workspace when a platform has none configured.
     pub(super) default_cwd: PathBuf,
+    /// Per-platform workspace: `[im.<platform>] default_cwd`.
+    ///
+    /// One global directory meant a Telegram conversation always worked in the
+    /// daemon's own tree, so "create a project in ~/code" failed inside the sandbox
+    /// no matter what the configuration said.
+    pub(super) platform_cwds: HashMap<PlatformId, PathBuf>,
     pub(super) pairing: PairingStore,
     pub(super) adapters: AdapterMap,
     pub(super) interactive_cards: HashMap<PlatformId, bool>,
@@ -86,10 +93,28 @@ impl ImRouter {
             })
             .collect();
 
+        let platform_cwds = adapters
+            .keys()
+            .filter_map(|&platform| {
+                let configured = match platform {
+                    PlatformId::Feishu => feilian_config::resolve_feishu(&home)
+                        .ok()
+                        .flatten()
+                        .and_then(|cfg| cfg.default_cwd),
+                    PlatformId::Telegram => feilian_config::resolve_telegram(&home)
+                        .ok()
+                        .flatten()
+                        .and_then(|cfg| cfg.default_cwd),
+                }?;
+                Some((platform, configured))
+            })
+            .collect();
+
         Self {
             inner: Arc::new(RouterInner {
                 socket,
                 default_cwd,
+                platform_cwds,
                 pairing: PairingStore::for_home(&home),
                 adapters,
                 interactive_cards,
@@ -365,7 +390,11 @@ impl RouterInner {
 
         let title = format!("{} {}", target.platform.as_str(), target.chat_id);
         let session = client
-            .create_session(title, self.default_cwd.display().to_string(), interactive)
+            .create_session(
+                title,
+                self.cwd_for(target.platform).display().to_string(),
+                interactive,
+            )
             .await?;
         client
             .im_binding_set(
@@ -386,6 +415,14 @@ impl RouterInner {
             let _ = client.set_mode(&session.id, mode).await;
         }
         Ok(session.id)
+    }
+
+    /// The workspace a new session on this platform gets.
+    pub(super) fn cwd_for(&self, platform: PlatformId) -> PathBuf {
+        self.platform_cwds
+            .get(&platform)
+            .cloned()
+            .unwrap_or_else(|| self.default_cwd.clone())
     }
 
     pub(super) fn is_interactive(&self, platform: PlatformId) -> bool {
