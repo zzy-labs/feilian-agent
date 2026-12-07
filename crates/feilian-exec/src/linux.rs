@@ -57,6 +57,12 @@ pub(crate) fn wrap(request: &ExecRequest) -> Result<SandboxedCommand, ExecError>
     ] {
         args.push(flag.into());
     }
+
+    // The syscall filter travels as a descriptor: bwrap applies it to the child, and
+    // it must not reach bwrap itself, which needs `mount` and the namespace syscalls.
+    let seccomp = write_filter()?;
+    args.push("--seccomp".into());
+    args.push("3".into());
     args.push("--chdir".into());
     args.push(cwd.into_os_string());
     args.push("--".into());
@@ -66,7 +72,39 @@ pub(crate) fn wrap(request: &ExecRequest) -> Result<SandboxedCommand, ExecError>
     Ok(SandboxedCommand {
         program: bwrap,
         args,
+        seccomp: Some(seccomp),
     })
+}
+
+/// Write the seccomp program to an unlinked file and hand back the open handle.
+///
+/// bwrap reads the program from a descriptor and gives no other way in, and an
+/// unlinked file means nothing is left behind if the daemon is killed.
+fn write_filter() -> Result<std::fs::File, ExecError> {
+    use std::io::{Seek, SeekFrom, Write};
+
+    let program = crate::seccomp::program().map_err(ExecError::SandboxSetup)?;
+    let bytes = crate::seccomp::program_bytes(&program);
+
+    let path = std::env::temp_dir().join(format!(
+        "feilian-seccomp-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+
+    // Read as well as write: bwrap reads the program back through this descriptor,
+    // and the file is unlinked before use so nothing is left behind if we die.
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    std::fs::remove_file(&path)?;
+    file.seek(SeekFrom::Start(0))?;
+
+    Ok(file)
 }
 
 fn find_in_path(binary: &str) -> Option<PathBuf> {

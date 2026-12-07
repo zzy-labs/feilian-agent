@@ -33,6 +33,8 @@ use tokio::process::Command;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "linux")]
+mod seccomp;
 mod secrets;
 
 /// Whether a real sandbox is available here.
@@ -91,6 +93,8 @@ pub enum ExecError {
     NoSandbox,
     #[error("failed to run the sandboxed process")]
     Io(#[from] std::io::Error),
+    #[error("failed to build the sandbox: {0}")]
+    SandboxSetup(String),
     #[error("command timed out after {0:?} and was killed")]
     Timeout(Duration),
 }
@@ -99,6 +103,10 @@ pub enum ExecError {
 pub(crate) struct SandboxedCommand {
     pub program: PathBuf,
     pub args: Vec<OsString>,
+    /// A seccomp program to hand to bwrap on fd 3 (`--seccomp 3`). Held open until
+    /// spawn so the descriptor stays valid.
+    #[cfg(target_os = "linux")]
+    pub seccomp: Option<std::fs::File>,
 }
 
 /// Run `request` under the platform sandbox with write access limited to `cwd`.
@@ -122,6 +130,41 @@ async fn run_sandboxed_inner(
     let sandboxed = wrap_command(&request)?;
 
     let mut command = Command::new(&sandboxed.program);
+
+    // bwrap reads its filter from a descriptor, so the program is written to a file
+    // and moved onto fd 3 after fork. Applying it to ourselves would break bwrap:
+    // it needs `mount` and the namespace syscalls to build the sandbox.
+    #[cfg(target_os = "linux")]
+    if let Some(program) = sandboxed.seccomp {
+        use std::os::fd::AsRawFd;
+        let raw = program.as_raw_fd();
+        // Safety: the closure only runs `dup2`/`fcntl` and an error path between fork
+        // and exec, which is the contract `pre_exec` requires. `program` is moved in
+        // so the descriptor outlives the spawn: an earlier version let the file drop
+        // at the end of this block, and bwrap saw a closed fd.
+        unsafe {
+            command.pre_exec(move || {
+                let _held = &program;
+                if raw == 3 {
+                    // `dup2` onto the same descriptor is a no-op and leaves
+                    // FD_CLOEXEC set, so the filter would vanish at exec and bwrap
+                    // would read from a closed fd. Clearing the flag is the fix.
+                    if libc::fcntl(3, libc::F_SETFD, 0) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    return Ok(());
+                }
+                if libc::dup2(raw, 3) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // dup2 always produces a descriptor without FD_CLOEXEC, so bwrap sees
+                // it on fd 3 after exec.
+                libc::close(raw);
+                Ok(())
+            });
+        }
+    }
+
     command
         .args(&sandboxed.args)
         .current_dir(&request.cwd)

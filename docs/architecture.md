@@ -358,7 +358,10 @@ never silently waits.
    otherwise open, because narrowing readable roots breaks ordinary work; a command that prints a
    key would put it in the transcript, and the transcript goes to the model provider, so network
    isolation does not cover this path. The reference implementation does not mask these, so this is
-   deliberately stricter than the design we borrowed. The Seatbelt **base policy is a straight copy**
+   deliberately stricter than the design we borrowed. On Linux a **seccomp denylist** closes the
+   paths around the sandbox rather than out of it: nested user namespaces, module loading, `ptrace`,
+   `io_uring`, `bpf`, keyrings. bwrap applies it to the child via `--seccomp FD`, so the filter never
+   reaches bwrap itself, which needs `mount` and the namespace syscalls. The Seatbelt **base policy is a straight copy**
    of the reference implementation's (`crates/feilian-exec/src/seatbelt_base.sbpl`, Apache-2.0,
    attributed) rather than a paraphrase: the allowances a real shell, Python and PyTorch need are
    empirical knowledge we did not earn. `crates/feilian-exec/tests/escape.rs` holds
@@ -372,7 +375,9 @@ never silently waits.
    mutating requests (`FEILIAN_WEB_INSECURE=1` bypasses JWT on loopback dev only).
 5. Memory and skill writes pass a threat scan before landing.
 6. Unattended sessions never use interactive approval (§7.2).
-7. Telemetry off by default and opt-in only.
+7. No remote telemetry or automatic crash upload: structured `tracing` diagnostics stay in local
+   rolling logs (`<FEILIAN_HOME>/logs/`), and crashes leave only a redacted local marker that
+   prompts the user before filing an upstream GitHub issue.
 
 ## 17. Milestones
 
@@ -405,4 +410,5 @@ Not blocking M2:
 
 - **i18n**: public product may need zh-CN / en. Hermes' five-level fallback is a cautionary tale;
   at most two locales.
-- **Telemetry**: off by default is non-negotiable; whether to offer opt-in anonymous metrics is open.
+- **Telemetry** *(resolved)*: no remote telemetry or automatic upload; local rolling `tracing` logs
+  (`feilian logs`) and user-confirmed post-crash GitHub issue prompts only.

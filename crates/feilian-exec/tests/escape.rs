@@ -296,6 +296,32 @@ async fn ordinary_toolchains_still_run() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn nested_user_namespaces_are_denied() {
+    // Without a syscall filter this succeeds: unprivileged user namespaces are
+    // enabled on most distributions, and a nested namespace is extra kernel surface
+    // that the sandbox never asked for. This is the case the seccomp policy exists
+    // for, and it is checked rather than assumed.
+    if !require_sandbox() {
+        return;
+    }
+    if which("unshare").is_none() {
+        eprintln!("SKIP: unshare is not installed");
+        return;
+    }
+
+    let workspace = Workspace::new("unshare");
+    let output = run(&workspace, "unshare --user true 2>&1").await;
+
+    assert_ne!(
+        output.status,
+        0,
+        "a sandboxed command created a nested user namespace: {}",
+        stderr(&output)
+    );
+}
+
 fn which(program: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
