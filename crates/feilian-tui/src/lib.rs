@@ -516,9 +516,20 @@ fn truncate_preview(preview: &str) -> String {
 }
 
 fn draw(frame: &mut Frame, state: &AppState) {
+    // The prompt box grows with its content. A fixed three-line box hid everything
+    // past the third line, wrapped or not.
+    let input_width = usize::from(frame.area().width.saturating_sub(2)).max(1);
+    let input_lines: usize = state
+        .input
+        .lines()
+        .map(|line| (line.chars().count() / input_width) + 1)
+        .sum::<usize>()
+        .max(1);
+    let input_height = u16::try_from(input_lines.min(10) + 2).unwrap_or(12);
+
     let areas = Layout::vertical([
         Constraint::Min(3),
-        Constraint::Length(3),
+        Constraint::Length(input_height),
         Constraint::Length(1),
     ])
     .split(frame.area());

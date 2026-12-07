@@ -152,9 +152,19 @@ fn reads_only(command: &str) -> bool {
 
     normalized
         .split(['|', '&', ';'])
-        .map(str::trim)
+        // A subshell wrapper is syntax, not a command: `(ls; echo x)`.
+        .map(|segment| segment.trim().trim_start_matches(['(', '{']).trim())
         .filter(|segment| !segment.is_empty())
         .all(|segment| {
+            // Flags that turn a reader into an executor. `find` is read-only until
+            // it is not, and `git -c` can point git at another binary.
+            const EXECUTING_FLAGS: &[&str] = &["-exec", "-execdir", "-ok", "-delete"];
+            if EXECUTING_FLAGS.iter().any(|flag| segment.contains(flag))
+                || segment.starts_with("git -c")
+            {
+                return false;
+            }
+
             SAFE_PREFIXES
                 .iter()
                 .any(|prefix| segment == *prefix || segment.starts_with(&format!("{prefix} ")))
@@ -221,10 +231,35 @@ mod tests {
 
     #[test]
     fn a_read_only_pipeline_is_allowed() {
-        // Reported from a real session: this asked for approval.
+        // Reported from real sessions: these asked for approval.
         assert_eq!(exec("ls -la ~/code/hello 2>&1 | head -50"), Decision::Allow);
+        assert_eq!(
+            exec("(ls -la ~/code/ 2>&1 | head -20; echo \"---\"; ls ~/code/hello)"),
+            Decision::Allow
+        );
         assert_eq!(exec("cat README.md | head -20"), Decision::Allow);
         assert_eq!(exec("git status && git diff"), Decision::Allow);
+    }
+
+    #[test]
+    fn a_subshell_of_read_only_commands_is_allowed() {
+        // Reported from a real session: this asked for approval.
+        assert_eq!(
+            exec("(ls -la ~/code/ 2>&1 | head -20; echo \"---\"; ls ~/code/hello)"),
+            Decision::Allow
+        );
+    }
+
+    #[test]
+    fn flags_that_execute_are_not_laundered_by_a_read_only_prefix() {
+        // `find` is read-only until `-exec` turns it into a command runner.
+        assert_eq!(
+            exec("find . -name '*.rs' -exec rm {} \\;"),
+            Decision::Review
+        );
+        assert_eq!(exec("find . -delete"), Decision::Review);
+        assert_eq!(exec("git -c core.pager=sh log"), Decision::Review);
+        assert_eq!(exec("find . -name '*.rs'"), Decision::Allow);
     }
 
     #[test]
