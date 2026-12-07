@@ -105,6 +105,27 @@ pub enum ExecError {
     Timeout(Duration),
 }
 
+/// Resolve the workspace and refuse one that is itself a symlink.
+///
+/// A writable root that is a link grants write access to wherever it points, and the
+/// link can be repointed after the grant. Only the final component is checked:
+/// comparing whole paths would reject every directory under macOS's `/var` →
+/// `/private/var` alias, which is an operating-system fact rather than a hazard.
+fn resolve_workspace(cwd: &std::path::Path) -> Result<PathBuf, ExecError> {
+    let resolved = std::fs::canonicalize(cwd)?;
+    let is_link = std::fs::symlink_metadata(cwd)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false);
+    if is_link {
+        return Err(ExecError::SandboxSetup(format!(
+            "workspace {} is a symlink to {}; a writable root must be a real directory",
+            cwd.display(),
+            resolved.display()
+        )));
+    }
+    Ok(resolved)
+}
+
 /// Environment a sandboxed command may inherit from the daemon.
 ///
 /// Deliberately short: tools need to find binaries, home directory, locale and a
@@ -117,6 +138,11 @@ const BASE_ENV: &[&str] = &[
 ];
 
 /// A fully resolved command line: the sandbox launcher plus the target command.
+#[cfg(target_os = "linux")]
+pub(crate) use linux::PROTECTED_WRITE_SUBPATHS;
+#[cfg(target_os = "macos")]
+pub(crate) const PROTECTED_WRITE_SUBPATHS: &[&str] = &[".git", ".agents"];
+
 pub(crate) struct SandboxedCommand {
     pub program: PathBuf,
     pub args: Vec<OsString>,

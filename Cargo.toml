@@ -4,6 +4,7 @@ members = [
     "crates/feilian-protocol",
     "crates/feilian-config",
     "crates/feilian-exec",
+    "crates/feilian-network",
     "crates/feilian-store",
     "crates/feilian-provider",
     "crates/feilian-tools",
@@ -39,6 +40,7 @@ libc = "0.2"
 feilian-protocol = { version = "0.0.0", path = "crates/feilian-protocol" }
 feilian-config = { version = "0.0.0", path = "crates/feilian-config" }
 feilian-exec = { version = "0.0.0", path = "crates/feilian-exec" }
+feilian-network = { version = "0.0.0", path = "crates/feilian-network" }
 feilian-store = { version = "0.0.0", path = "crates/feilian-store" }
 feilian-provider = { version = "0.0.0", path = "crates/feilian-provider" }
 feilian-tools = { version = "0.0.0", path = "crates/feilian-tools" }

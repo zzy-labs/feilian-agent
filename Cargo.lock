@@ -533,6 +533,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "feilian-network"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "feilian-prompts"
 version = "0.0.0"
 dependencies = [

@@ -23,7 +23,7 @@ pub(crate) fn wrap(request: &ExecRequest) -> Result<SandboxedCommand, ExecError>
 
     // Resolve symlinks so `/tmp` and `/private/tmp` cannot disagree between the
     // profile and the process's own view of the filesystem.
-    let workspace = std::fs::canonicalize(&request.cwd)?;
+    let workspace = crate::resolve_workspace(&request.cwd)?;
     let profile = build_profile(&workspace, request.network);
 
     let mut args = Vec::with_capacity(request.args.len() + 3);
@@ -70,6 +70,21 @@ fn build_profile(workspace: &Path, network: bool) -> String {
         )
     };
 
+    // Same subpaths as the Linux backend: readable, not writable. Last-match-wins, so
+    // these denies sit after the write allowance.
+    let protected_rules = crate::PROTECTED_WRITE_SUBPATHS
+        .iter()
+        .map(|name| workspace.join(name))
+        .filter(|path| path.is_dir())
+        .map(|path| format!("(subpath \"{}\")", sbpl_escape(&path)))
+        .collect::<Vec<_>>()
+        .join("\n    ");
+    let protected_block = if protected_rules.is_empty() {
+        String::new()
+    } else {
+        format!("\n(deny file-write*\n    {protected_rules})\n")
+    };
+
     // The base policy is a straight copy of the reference implementation's, so a
     // future re-sync stays mechanical. Our additions go after it: a shell needs to
     // read broadly and write only inside the workspace, and the credential stores
@@ -86,7 +101,7 @@ fn build_profile(workspace: &Path, network: bool) -> String {
     (literal "/dev/stdout")
     (literal "/dev/stderr")
     (subpath "/dev/fd"))
-{secret_block}{network_block}"#,
+{secret_block}{protected_block}{network_block}"#,
         base = include_str!("seatbelt_base.sbpl"),
         network_block = if network {
             // Opt-in only: `ssh`, `git push` and package installers need sockets.

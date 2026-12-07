@@ -358,6 +358,62 @@ async fn the_daemon_environment_does_not_leak_into_the_sandbox() {
     assert!(stdout.contains("PATH="));
 }
 
+#[tokio::test]
+async fn git_history_is_readable_but_not_writable() {
+    // A sandboxed command may read the repository it works in, but rewriting `.git`
+    // destroys work the sandbox exists to protect.
+    if !require_sandbox() {
+        return;
+    }
+    let workspace = Workspace::new("git");
+    let git = workspace.path().join(".git");
+    std::fs::create_dir_all(&git).unwrap_or_else(|error| panic!("mkdir .git: {error}"));
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n")
+        .unwrap_or_else(|error| panic!("write HEAD: {error}"));
+
+    let read = run(&workspace, "cat .git/HEAD").await;
+    assert_eq!(read.status, 0, "git history must stay readable");
+    assert!(String::from_utf8_lossy(&read.stdout).contains("ref: refs/heads/main"));
+
+    let write = run(&workspace, "echo hacked > .git/HEAD").await;
+    assert_ne!(write.status, 0, "writing .git must be refused");
+    assert_eq!(
+        std::fs::read_to_string(git.join("HEAD")).unwrap_or_else(|error| panic!("read: {error}")),
+        "ref: refs/heads/main\n",
+        "the write half must be refused"
+    );
+}
+
+#[tokio::test]
+async fn a_symlinked_workspace_root_is_refused() {
+    // A writable root that is a symlink grants write access to wherever it points, and
+    // the link can be repointed afterwards. Reject rather than resolve.
+    if !require_sandbox() {
+        return;
+    }
+    let real = Workspace::new("real-root");
+    let link = std::env::temp_dir().join(format!("feilian-link-root-{}", std::process::id()));
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(real.path(), &link)
+        .unwrap_or_else(|error| panic!("symlink: {error}"));
+
+    let request = ExecRequest {
+        program: "sh".to_owned(),
+        args: vec!["-c".to_owned(), "true".to_owned()],
+        cwd: link.clone(),
+        env: Default::default(),
+        timeout: Duration::from_secs(10),
+        network: false,
+    };
+    let error = feilian_exec::run_sandboxed(request).await;
+
+    assert!(
+        matches!(error, Err(feilian_exec::ExecError::SandboxSetup(_))),
+        "a symlinked root must fail closed"
+    );
+    let _ = std::fs::remove_file(&link);
+}
+
 fn which(program: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)

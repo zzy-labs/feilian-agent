@@ -28,6 +28,8 @@ LAYERS = {
     # Skill discovery: reads the filesystem and indexes into the store.
     "feilian-skills": 1,
     "feilian-exec": 0,
+    # Egress policy and the local proxy: token, serde and the policy types only.
+    "feilian-network": 0,
     # Capability layer built on the foundations.
     "feilian-skills": 1,
     "feilian-memory": 1,

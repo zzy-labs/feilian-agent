@@ -10,10 +10,13 @@ use std::path::PathBuf;
 
 use crate::{ExecError, ExecRequest, SandboxedCommand};
 
+/// Subpaths of the workspace that a sandboxed command may read but not modify.
+pub(crate) const PROTECTED_WRITE_SUBPATHS: &[&str] = &[".git", ".agents"];
+
 pub(crate) fn wrap(request: &ExecRequest) -> Result<SandboxedCommand, ExecError> {
     let bwrap = find_in_path("bwrap").ok_or(ExecError::NoSandbox)?;
-    let workspace = std::fs::canonicalize(&request.cwd)?;
-    let cwd = std::fs::canonicalize(&request.cwd).unwrap_or_else(|_| request.cwd.clone());
+    let workspace = crate::resolve_workspace(&request.cwd)?;
+    let cwd = workspace.clone();
 
     let mut args: Vec<OsString> = Vec::with_capacity(request.args.len() + 24);
 
@@ -48,7 +51,18 @@ pub(crate) fn wrap(request: &ExecRequest) -> Result<SandboxedCommand, ExecError>
 
     args.push("--bind".into());
     args.push(workspace.clone().into_os_string());
-    args.push(workspace.into_os_string());
+    args.push(workspace.clone().into_os_string());
+
+    // Git history is not part of "the workspace is writable": a command that rewrites
+    // `.git` can destroy work the sandbox was supposed to protect. It stays readable.
+    for protected in PROTECTED_WRITE_SUBPATHS {
+        let path = workspace.join(protected);
+        if path.is_dir() {
+            args.push("--ro-bind".into());
+            args.push(path.clone().into_os_string());
+            args.push(path.into_os_string());
+        }
+    }
     for flag in ["--unshare-pid", "--die-with-parent", "--new-session"] {
         args.push(flag.into());
     }
