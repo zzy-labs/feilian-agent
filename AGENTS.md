@@ -45,12 +45,16 @@ crates/
   feilian-store      SQLite + FTS5, migrations, repositories
   feilian-provider   LLM wires (responses / chat_completions / anthropic_messages)
   feilian-exec       sandboxed process execution (own seatbelt/bwrap launchers)
+  feilian-approval   quote-aware shell parser, prefix rule table, approval policy
+  feilian-prompts    external Markdown prompt sections, budget & snapshot checks
+  feilian-client     shared async UDS RPC client
   feilian-skills     SKILL.md discovery, parsing, indexing
-  feilian-memory     MEMORY.md / USER.md
+  feilian-memory     MEMORY.md / USER.md mirror sync, threat scanner, character budgets
   feilian-tools      tool registry and built-in tools
-  feilian-core       turn state machine, context assembly, compaction
+  feilian-core       turn state machine, context assembly, compaction, hooks
   feilian-gateway    daemon: session authority, RPC server, scheduler, subagents
-  feilian-im         IM adapters
+  feilian-im         IM adapters (planned M4–M5)
+  feilian-web        loopback Axum host + Cloudflare Access JWT/CSRF + embedded SPA (planned M6)
   feilian-tui        ratatui client
   feilian-cli        the `feilian` binary
 ```

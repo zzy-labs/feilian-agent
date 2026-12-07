@@ -1,7 +1,7 @@
 # Feilian Agent — Architecture (v0 draft)
 
-> Status: **active — M0/M1 complete, M2 in progress**. Open items in §19.
-> Last updated: 2026-12-07
+> Status: **active — M0–M3 complete, ready for M4**. Open items in §19.
+> Last updated: 2026-12-08
 
 ## 1. Positioning
 
@@ -29,7 +29,7 @@ Single binary, macOS and Linux, published as a free-standing daemon that an IM c
 | D8 | Deployment | Daemon on a VPS. Local clients over UDS; IM over **outbound** long connections (no inbound port); the web app is the only inbound surface and sits behind **Cloudflare Access** (see §15) |
 | D10 | Feature source | **Claude Code is the reference for flow, tools, prompts and permissions.** hermes is the reference only for cross-session memory, scheduling and channel adapters |
 | D11 | Memory | hermes-style: persistent notes, search over past sessions, a user profile, **and automatic curation** |
-| D12 | Front ends | **Web is the主 surface** (chat + settings); TUI for people already in a terminal; IM (Feishu, Telegram) for everything else. One session, three doors |
+| D12 | Front ends | **Web is the primary surface** (chat + settings); TUI for people already in a terminal; IM (Feishu, Telegram) for everything else. One session, three doors |
 | D9 | Branding | `feilian` / 飞廉 (binary name `feilian`, home `~/.feilian/`) |
 
 ## 3. Process model
@@ -79,11 +79,12 @@ Single binary, macOS and Linux, published as a free-standing daemon that an IM c
 | `feilian-approval` | Deterministic rule table, shell syntax guards, approval decision classification | yes |
 | `feilian-prompts` | File-based prompt templates, static/dynamic prefix boundary, variant and snapshot tests | yes |
 | `feilian-tools` | Tool registry and built-in tools | yes |
-| `feilian-skills` | `SKILL.md` parsing/discovery/indexing, agentskills.io compatible | M2 |
+| `feilian-skills` | `SKILL.md` parsing/discovery/indexing, agentskills.io compatible | yes |
 | `feilian-memory` | `MEMORY.md` / `USER.md` mirror sync, threat/secret scanner, character budgets | yes |
 | `feilian-gateway` | Daemon: session authority, UDS RPC + multi-client broadcast, reviewer, subagents, hooks | yes |
 | `feilian-client` | Shared async UDS protocol client (`subscribe`, `steer`, `redirect`, `compact`) | yes |
-| `feilian-im` | IM adapter trait and per-platform implementations (`docs/im-gateway.md`) | M4 |
+| `feilian-im` | IM adapter trait and per-platform implementations (`docs/im-gateway.md`) | M4–M5 |
+| `feilian-web` | Loopback Axum + embedded Vite SPA host for the Web surface (`docs/web.md`) | M6 |
 | `feilian-tui` | ratatui client (slash commands, session picker, live steer/interrupt) | yes |
 | `feilian-cli` | `feilian` binary entry (serve/tui/run/config) | yes |
 
@@ -102,8 +103,8 @@ Idle → Preflight (budget check; compact if over threshold)
             | yes
             v
      Approval (per policy; may block on a client)
-     → ExecuteBatch (parallel, bounded by concurrency/timeout)
-     → AppendResults (ResponseItem::FunctionCallOutput)
+     → ExecuteBatch (concurrent read-only batches, serial mutations)
+     → AppendResults (Message::Tool)
      → back to Sampling
 ```
 
@@ -131,11 +132,16 @@ task per connection rather than a mutex held across `await`.
 ## 6. Tool layer
 
 ```rust
-#[async_trait]
 pub trait Tool: Send + Sync {
-    fn def(&self) -> ToolDefinition;              // reuses codex-tools structure
-    async fn call(&self, ctx: &ToolCtx, args: JsonValue) -> Result<ToolOutput>;
-    fn available(&self, ctx: &ToolCtx) -> bool;   // codex's check_fn equivalent
+    fn definition(&self) -> ToolDefinition;
+    fn is_read_only(&self, _arguments: &Value) -> bool { false }
+    fn is_concurrency_safe(&self, _arguments: &Value) -> bool { false }
+    fn available(&self, _ctx: &ToolContext) -> bool { true }
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        arguments: Value,
+    ) -> Pin<Box<dyn Future<Output = ToolOutput> + Send + 'a>>;
 }
 ```
 
@@ -150,8 +156,10 @@ not as a core tool — each tool rides along in every request's `tools[]` and co
 
 ### 7.1 Policy
 
-We deserialize codex's `SandboxPolicy` directly (`danger-full-access` / `read-only` /
-`workspace-write` / `external-sandbox`).
+`feilian-exec` enforces a `workspace-write` sandbox directly (`sandbox-exec` with a Seatbelt profile
+derived from codex's `seatbelt_base_policy.sbpl` on macOS; `bwrap` with read-only `/`, writable
+workspace, fresh `/tmp`, and private network namespace on Linux), rather than linking codex crates
+(ADR 0001).
 
 | Scenario | Default policy | Network |
 |---|---|---|
@@ -163,13 +171,17 @@ We deserialize codex's `SandboxPolicy` directly (`danger-full-access` / `read-on
 
 ### 7.2 Approval
 
-Default `AskForApproval::OnRequest`; optionally `unless-trusted` or `never`. Approval requests are
-emitted as events to the originating client and answered with `ReviewDecision`. **Unattended paths
-have no interactive approval** — dangerous commands are rejected and recorded. Proceeding because
-nobody answered is a security incident by design, not a fallback.
+Default mode is `ApprovalMode::Auto` (configurable via `default`, `auto`, `dont_ask`, `bypass`),
+evaluated by `feilian-approval::Policy` (`Allow`, `Deny`, `Review`, `AlwaysAsk`) with a
+quote-aware shell parser, prefix rule table, and dangerous-prefix guards, plus an optional
+automated reviewer (`LlmJudge`). Under sandbox enforcement, `Review` auto-approves while
+`AlwaysAsk` still requires human confirmation.
 
-execpolicy reuses `codex-execpolicy`'s Starlark prefix rules, including "allow once, persist as a
-rule".
+**Cron and background sessions never wait for interactive approval** (`interactive = false`,
+`DontAsk`) — dangerous commands are rejected and recorded. Proceeding because nobody answered is a
+security incident by design, not a fallback. Interactive IM chats (Feishu cards, Telegram keyboards)
+may surface `AlwaysAsk` confirmations only with bound `sender_id` verification and a short bounded
+TTL that fails closed (`Deny`) on timeout.
 
 ### 7.3 Implementation
 
@@ -249,8 +261,10 @@ else waits for the next session.
   learned across sessions), backed by SQLite, mirrored atomically (`0600`) to `MEMORY.md` /
   `USER.md`, bounded by character/line limits (`2200` / `1375` chars, `200` lines), and screened at
   write time for prompt injection, invisible unicode, shell pipes, and credential leaks.
-- **Curation is in** (D11): scheduled idle curation (M4+) reviews recent sessions and proposes merges
-  while logging every curation action and preserving recoverable history.
+- **Curation is in** (D11, scheduled for M8): an idle curation pass reviews recent sessions and
+  proposes merges under two non-negotiable constraints (SQLite archive/audit schema migration pending M8):
+  1. Every curation action is logged with the before/after note (auditable).
+  2. Archive, never delete (recoverable).
 
 ## 12. Subagents
 
@@ -305,7 +319,7 @@ scheduled tasks cannot be managed from a chat window, and most users will never 
 
 | Page | Purpose |
 |---|---|
-| Chat | Same session the TUI and IM see; SSE for streamed tokens |
+| Chat | Same session the TUI and IM see; one WebSocket (`/api/ws`) carrying `feilian-protocol` |
 | Settings | Providers and keys, default model, approval mode, compaction threshold |
 | Skills | Enable/disable, read the body |
 | Memory | Notes, **curation history with before/after**, restore an archived note |
@@ -341,9 +355,11 @@ never silently waits.
 1. Sandbox denies network by default; default policy is `workspace-write`.
 2. Secrets in the OS keychain (`keyring` crate); `.env` only as a fallback.
 3. UDS permissions `0600` plus peer credential checks (`SO_PEERCRED` / `LOCAL_PEERCRED`).
-4. **The web chat is the only inbound surface.** IM adapters dial out; the daemon never listens for
-   them. The web listener therefore needs its own auth (a token issued at first run, stored like a
-   secret) and must refuse to start without one.
+4. **Web is the only inbound surface; the daemon binds loopback only behind Pingclair.** IM adapters
+   dial out; Pingclair terminates TLS/HTTP2/HTTP3 and proxies to `127.0.0.1`, relying on three
+   conditions together (`docs/web.md`): origin unreachable except via Cloudflare Tunnel, the daemon
+   verifying `Cf-Access-Jwt-Assertion` directly against Cloudflare Access JWKS, and CSRF checks on
+   mutating requests (`FEILIAN_WEB_INSECURE=1` bypasses JWT on loopback dev only).
 5. Memory and skill writes pass a threat scan before landing.
 6. Unattended sessions never use interactive approval (§7.2).
 7. Telemetry off by default and opt-in only.
@@ -354,28 +370,26 @@ Order follows the product: the IM door is the reason the project exists.
 
 | Stage | Contents | Acceptance |
 |---|---|---|
-| **M0–M2** ✅ | Sandbox, store, provider, turn loop, tools, approval, prompts, TUI, memory notes, compaction | Done; verified on both platforms and against live models |
-| **M3** 🟡 | Subagents (`delegate_task`), multi-client broadcast | Two clients watch one session; a child agent returns a summary |
-| **M4** | **Feishu adapter over a long connection**: message → turn → tools → streamed reply → card approval | A conversation in Feishu completes a task with a tool call, and a destructive command waits for a card tap |
-| **M5** | Telegram adapter | The same adapter trait carries a second platform without special cases |
-| **M6** | Web chat + auth | A browser session joins a conversation the TUI started |
-| **M7** | cron delivery | A scheduled task runs unattended and posts its result to IM |
-| **M8** | Memory depth: session search tool, user profile, curation | Curation actions appear in the transcript; an archived note can be restored |
+| **M0–M2** ✅ | Sandbox, store, provider, turn loop, tools, approval, prompts, TUI, `session_search`, memory notes, compaction | Done; verified on macOS and Linux |
+| **M3** ✅ | Subagents (`delegate_task`), multi-client broadcast, interruption triad, skills tools, sandboxed hooks | Two clients watch one session; a child agent returns a summary (done; verified on macOS and Linux) |
+| **M4** | **Feishu adapter over a long connection**: message → turn → tools → streamed reply → bounded-TTL card approval | A conversation in Feishu completes a task with a tool call, and a destructive command waits for a card tap (denies on timeout) |
+| **M5** | Telegram adapter (long polling, forum topics, inline keyboards, media staging) | The same `ImAdapter` trait carries a second platform without special cases |
+| **M6** | Web UI (`feilian-web` + Vite SPA) behind Pingclair + Cloudflare Access JWT + CSRF + management RPCs | A browser session joins a conversation the TUI started and mutates settings/skills/memory |
+| **M7** | cron scheduler + `cronjob` tool + IM/local delivery | A scheduled task runs unattended (`DontAsk`) and posts its result to IM |
+| **M8** | Memory depth: automatic idle curation, before/after audit log, archive-and-restore, user profile enrichment | Curation actions record before/after notes in SQLite; an archived note can be restored |
 
 ## 18. Risks
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| codex is a git dependency at `0.0.0` with no semver | Upgrades break us | Pin `rev` + `Cargo.lock`; `feilian-exec` is the isolation layer, swap to our own sandbox if needed |
-| Heavy build (1,519 packages); linux-box has 3GB | Slow Linux iteration | `-j1` + `lld`; develop on macOS, run integration tests on linux-box; add RAM if needed |
-| Linux needs `bwrap` and user namespaces | Unusable on some distros | Startup self-check with an explicit error; never degrade silently |
-| macOS `sandbox-exec` may eventually be removed by Apple | Sandbox lost | Contained inside `feilian-exec`; fallback to EndpointSecurity/containers |
+| Platform sandboxes depend on OS primitives (`sandbox-exec` on macOS, `bwrap` + userns on Linux) | Missing/deprecated backend fails execution | Contained inside `feilian-exec`; fail closed at startup/call time rather than running unsandboxed |
+| Linux VPS has ~3 GB RAM | Slow or OOM parallel Linux builds | Build/test with `-j 2` on `linux-box`; develop on macOS and run `just verify-linux` before pushing |
 | Chinese IM platforms are semi-open/private protocols | High adapter cost | Prefer official Bot/Webhook/Stream modes; personal WeChat excluded |
-| Publicly exposed daemon | Auth bypass | UDS only by default; remote requires explicit opt-in + token |
+| Publicly exposed daemon | Auth bypass | UDS by default; web binds `127.0.0.1` behind Pingclair + Cloudflare Access JWT + CSRF |
 
 ## 19. Open items
 
-Decided on 2026-12-07: D1–D9 (§2).
+Decided on 2026-12-07/08: D1–D12 (§2).
 
 Not blocking M2:
 

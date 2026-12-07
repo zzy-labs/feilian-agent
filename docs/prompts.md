@@ -15,6 +15,9 @@ at runtime with `FEILIAN_PROMPTS_DIR` (for iteration only).
 | `skills.md` | Skills index section injected into the prompt |
 | `skill.md` | Individual skill instruction wrapper |
 | `memory.md` | Saved persistent memory entries section |
+| `subagent-explore.md` | Read-only codebase/search exploration subagent instructions |
+| `subagent-plan.md` | Read-only architecture and planning subagent instructions |
+| `subagent-general.md` | General-purpose subagent instructions |
 
 `system.anthropic.md` wins over `system.md` when both exist. A test enforces that the two differ
 **only** in the first (`## `) section: everything after it must be byte-identical, which is what
@@ -83,4 +86,5 @@ the prompt is a cacheable prefix.
 
 ## Not done yet
 
-- Write-time threat/secret scanning on memory and skill writes, plus telemetry for suspicious content.
+- M8 idle memory curation prompt (`memory_curation.md`) for reviewing recent sessions and generating auditable before/after merge actions.
+- Include `subagent-*.md` in `--deny-missing` / snapshot prompt checks as needed.

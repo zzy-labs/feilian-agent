@@ -1,13 +1,13 @@
 # Feilian IM Gateway — Telegram & Mainland China Platform Architecture
 
-Design specification for `feilian-im` (M4): connecting Feilian's daemon (`feilian serve`) to mobile and desktop chat platforms while preserving daemon session authority, unattended safety, and single-binary deployment.
+Design specification for `feilian-im` (`M4` Feishu long connection → `M5` Telegram → deferred CN platforms per `docs/architecture.md` Decision `D5` & `§17`): connecting Feilian's daemon (`feilian serve`) to mobile and desktop chat platforms while preserving daemon session authority, unattended safety, and single-binary deployment.
 
 ## 1. Design Principles
 
 1. **Daemon is the single session authority (`AGENTS.md` invariant 5).**
    IM adapters never touch SQLite directly and never instantiate `Agent` in-process outside the gateway contract. Every adapter translates platform frames into `feilian-protocol` operations (`SessionCreate`, `SessionResume`, `TurnStart`, `TurnSteer`, `TurnRedirect`, `TurnInterrupt`, `SessionCompact`, `SessionModeSet`) and subscribes to `ServerEvent` streams.
-2. **Unattended safety (`AGENTS.md` invariant 3).**
-   All IM sessions default to `interactive = false` and `ApprovalMode::DontAsk` (or `ApprovalMode::Auto` without human-blocking fallback). Any `AlwaysAsk` or `Review` action when sandboxed is handled deterministically; missing sandbox or timed-out interactive prompts fail closed (denied, never proceeded).
+2. **Unattended and bounded-TTL safety (`AGENTS.md` invariant 3).**
+   Scheduled/background sessions always run with `interactive = false` and `ApprovalMode::DontAsk`. By default, IM sessions also start conservative (`DontAsk`); when `AlwaysAsk` interactive card/keyboard confirmation is explicitly enabled for Feishu/Telegram (`§17` M4), prompts require bound `sender_id` allowlist verification and a short TTL that **fails closed to `Deny` on timeout** (never proceeds unattended). Missing sandbox always fails the turn.
 3. **Outbound-first transport.**
    Telegram, Feishu/Lark, DingTalk, and QQ Bot all connect via outbound long polling or outbound WebSocket streams — a user can deploy `feilian` behind NAT on a home Mac/Linux box or a VPS with zero inbound ports, no public domain, and no TLS certificate. Only Enterprise WeCom (`wecom`) requires an HTTPS callback receiver unless fronted by an outbound tunnel.
 4. **No personal WeChat protocol hooking.**
@@ -15,18 +15,18 @@ Design specification for `feilian-im` (M4): connecting Feilian's daemon (`feilia
 
 ## 2. Crate Layout (`crates/feilian-im`)
 
-Boundary position: **Layer 3** (already registered in `.github/scripts/verify_boundaries.py`), allowed to depend on `feilian-protocol`, `feilian-config`, `feilian-client`, `feilian-store` (via gateway only; `feilian-im` depends on `feilian-client`/`feilian-gateway`), `tokio`, `reqwest`, `serde`, `serde_json`, `thiserror`.
+Boundary position: **Layer 3** (already registered in `.github/scripts/verify_boundaries.py`), allowed to depend on `feilian-protocol`, `feilian-config`, `feilian-client`, `tokio`, `reqwest`, `serde`, `serde_json`, `thiserror`. Consistent with `AGENTS.md` invariant 5, `feilian-im` never touches SQLite directly — `im_bindings` and deduplication state go through daemon RPCs (`feilian-client` / gateway authority).
 
 ```
 crates/feilian-im/src/
-  lib.rs          AdapterManager, PairingGuard, ImRouter, SessionBindingStore API
+  lib.rs          AdapterManager, PairingGuard, ImRouter, SessionBinding RPCs
   adapter.rs      ImAdapter trait, InboundMessage, OutboundChunk, StreamPolicy
   stream.rs       Debounced progressive draft streamer + code-fence chunk splitter
-  telegram.rs     Telegram Bot API long polling, forum topics, inline keyboards
-  feishu.rs       Feishu/Lark outbound WebSocket client + Schema 2.0 interactive cards
-  dingtalk.rs     DingTalk Stream mode WebSocket + sessionWebhook / AI Card replies
-  wecom.rs        Enterprise WeCom AES callback verifier + active reply client
-  qq.rs           QQ Bot API v2 WebSocket Gateway + Intent/Heartbeat/Resume loop
+  feishu.rs       [M4] Feishu/Lark outbound WS client + Schema 2.0 interactive cards
+  telegram.rs     [M5] Telegram Bot API long polling, forum topics, inline keyboards
+  dingtalk.rs     [Deferred post-M5] DingTalk Stream mode WS + sessionWebhook / AI Card
+  qq.rs           [Deferred post-M5] QQ Bot API v2 WS Gateway + Heartbeat/Resume
+  wecom.rs        [Deferred post-M5] Enterprise WeCom AES callback + active reply
 ```
 
 ### 2.1 Core Trait & Normalized Messages
@@ -178,9 +178,8 @@ app_id = "102000000"
 app_secret_env = "FEILIAN_QQ_APP_SECRET"
 ```
 
-## 5. Rollout Order (M4)
+## 5. Rollout Order (`D5` & `docs/architecture.md §17`)
 
-1. `crates/feilian-im` core (`adapter.rs`, `stream.rs`, pairing/allowlist, `003_im_bindings.sql`) + CLI `feilian im serve` / `feilian im approve`.
-2. **Feishu / Lark** outbound WS adapter + **Telegram** long-polling adapter (with live mock-server integration tests).
-3. **DingTalk** Stream adapter + **QQ Bot v2** WebSocket adapter.
-4. **WeCom** loopback webhook adapter (optional feature/config).
+1. **M4 — Feishu / Lark first**: `crates/feilian-im` core (`adapter.rs`, `stream.rs`, pairing/allowlist, `003_im_bindings.sql` in `feilian-store` exposed via daemon RPCs), **Feishu / Lark** outbound WS adapter, Schema 2.0 interactive card streaming with bounded-TTL `[Approve]` / `[Deny]` card taps, and CLI `feilian im ...` subcommands.
+2. **M5 — Telegram second**: **Telegram** Bot API `getUpdates` long polling, `last_update_id` persistence, forum topic (`message_thread_id`) session binding, media staging, and inline keyboards over the same `ImAdapter` trait.
+3. **Post-M5 Deferred (`D5`)**: **DingTalk** Stream adapter, **QQ Bot v2** WebSocket adapter, and optional **WeCom** loopback HTTPS callback adapter (documented exception behind tunnel/reverse proxy to `docs/architecture.md §14` outbound-only default).
