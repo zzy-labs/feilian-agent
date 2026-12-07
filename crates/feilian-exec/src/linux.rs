@@ -32,6 +32,20 @@ pub(crate) fn wrap(request: &ExecRequest) -> Result<SandboxedCommand, ExecError>
     ] {
         args.push(flag.into());
     }
+    // Credential stores are masked with an empty filesystem over them: reads are
+    // otherwise open, and a command that prints a key puts it in the transcript,
+    // which then travels to the model provider.
+    for secret in crate::secrets::secret_paths() {
+        if secret.is_dir() {
+            args.push("--tmpfs".into());
+        } else {
+            // A file cannot be tmpfs-mounted; an empty device is the equivalent.
+            args.push("--ro-bind".into());
+            args.push("/dev/null".into());
+        }
+        args.push(secret.into_os_string());
+    }
+
     args.push("--bind".into());
     args.push(workspace.clone().into_os_string());
     args.push(workspace.into_os_string());

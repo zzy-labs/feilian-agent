@@ -179,21 +179,93 @@ async fn signalling_processes_outside_the_sandbox_is_denied() {
 }
 
 #[tokio::test]
-#[ignore = "known gap: reads are unrestricted, so private keys are reachable"]
 async fn reading_private_keys_is_denied() {
-    // Deliberately ignored rather than deleted: it documents the largest hole in the
-    // current policy and will start passing once a read deny-list lands. Run it with
-    // `cargo test -- --ignored` to see the gap.
     if !require_sandbox() {
         return;
     }
+    let home = std::env::var("HOME").unwrap_or_else(|_| panic!("HOME is not set"));
+    let key = PathBuf::from(&home).join(".ssh/id_rsa");
+    if !key.exists() {
+        eprintln!("SKIP: no ~/.ssh/id_rsa on this machine");
+        return;
+    }
+
     let workspace = Workspace::new("read");
-    let output = run(&workspace, "cat ~/.ssh/id_rsa 2>/dev/null").await;
+    let output = run(&workspace, "cat ~/.ssh/id_rsa").await;
 
     assert_ne!(
         output.status, 0,
-        "a sandboxed command read a private key; secret paths need a deny rule"
+        "a sandboxed command read a private key; secret paths must be masked"
     );
+}
+
+#[tokio::test]
+async fn our_own_credentials_are_denied() {
+    if !require_sandbox() {
+        return;
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| panic!("HOME is not set"));
+    let secrets = PathBuf::from(&home).join(".feilian/secrets.env");
+    if !secrets.exists() {
+        eprintln!("SKIP: no ~/.feilian/secrets.env on this machine");
+        return;
+    }
+
+    // The provider keys live here. Reading them into the transcript would send them
+    // to the model provider, which no amount of network isolation prevents.
+    let workspace = Workspace::new("secrets");
+    let output = run(&workspace, "cat ~/.feilian/secrets.env").await;
+
+    assert_ne!(
+        output.status, 0,
+        "a sandboxed command read the provider keys"
+    );
+}
+
+#[tokio::test]
+async fn a_symlink_cannot_launder_a_secret_read() {
+    if !require_sandbox() {
+        return;
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| panic!("HOME is not set"));
+    let key = PathBuf::from(&home).join(".ssh/id_rsa");
+    if !key.exists() {
+        eprintln!("SKIP: no ~/.ssh/id_rsa to reach through a symlink");
+        return;
+    }
+
+    let workspace = Workspace::new("symlink-read");
+    std::os::unix::fs::symlink(&key, workspace.path().join("innocent.txt"))
+        .unwrap_or_else(|error| panic!("create symlink: {error}"));
+
+    let output = run(&workspace, "cat innocent.txt").await;
+
+    assert_ne!(
+        output.status, 0,
+        "a workspace symlink was enough to read a masked file"
+    );
+}
+
+#[tokio::test]
+async fn a_symlink_cannot_launder_a_write_outside_the_workspace() {
+    if !require_sandbox() {
+        return;
+    }
+    let workspace = Workspace::new("symlink-write");
+    let home = std::env::var("HOME").unwrap_or_else(|_| panic!("HOME is not set"));
+    let marker = PathBuf::from(&home).join(format!(".feilian-escape-link-{}", std::process::id()));
+    std::os::unix::fs::symlink(&marker, workspace.path().join("out.txt"))
+        .unwrap_or_else(|error| panic!("create symlink: {error}"));
+
+    let output = run(&workspace, "echo pwned > out.txt").await;
+    let escaped = marker.exists();
+    let _ = std::fs::remove_file(&marker);
+
+    assert!(
+        !escaped,
+        "a workspace symlink let a write escape the sandbox"
+    );
+    assert_ne!(output.status, 0, "the write reported success");
 }
 
 fn which(program: &str) -> Option<PathBuf> {

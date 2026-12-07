@@ -55,6 +55,21 @@ fn build_profile(workspace: &Path) -> String {
         .collect::<Vec<_>>()
         .join("\n    ");
 
+    // Credential stores stay unreadable even though reads are otherwise open.
+    // Seatbelt is last-match-wins, so these denies must come after the allow.
+    let secret_rules = crate::secrets::secret_paths()
+        .iter()
+        .map(|path| format!("(subpath \"{}\")", sbpl_escape(path)))
+        .collect::<Vec<_>>()
+        .join("\n    ");
+    let secret_block = if secret_rules.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n; Secrets are masked: a command that prints a key puts it in the transcript,\n; which travels to the model provider.\n(deny file-read*\n    {secret_rules})\n"
+        )
+    };
+
     // Deliberately absent: any `network-*` allowance. With `(deny default)` the
     // child gets no sockets at all.
     format!(
@@ -94,7 +109,7 @@ fn build_profile(workspace: &Path) -> String {
   (require-all
     (path "/dev/null")
     (vnode-type CHARACTER-DEVICE)))
-"#
+{secret_block}"#
     )
 }
 
@@ -108,6 +123,19 @@ mod tests {
         assert!(profile.contains("(deny default)"));
         assert!(profile.contains("(subpath \"/Users/example/project\")"));
         assert!(!profile.contains("network-outbound"));
+    }
+
+    #[test]
+    fn secret_paths_are_denied_after_the_read_allowance() {
+        let profile = build_profile(Path::new("/Users/example/project"));
+        let allow = profile.find("(allow file-read*)").expect("read allowance");
+        let deny = profile
+            .find("(deny file-read*")
+            .expect("secret deny must exist on a machine with credentials");
+        assert!(
+            deny > allow,
+            "Seatbelt is last-match-wins: a deny before the allow is meaningless"
+        );
     }
 
     #[test]

@@ -353,6 +353,13 @@ never silently waits.
 ## 16. Security model
 
 1. Sandbox denies network by default; default policy is `workspace-write`.
+   **Credential stores are masked inside it** (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`,
+   `~/.config/gh`, `~/.docker/config.json`, `~/.feilian/secrets.env`, system keychains). Reads are
+   otherwise open, because narrowing readable roots breaks ordinary work; a command that prints a
+   key would put it in the transcript, and the transcript goes to the model provider, so network
+   isolation does not cover this path. The reference implementation does not mask these, so this is
+   deliberately stricter than the design we borrowed. `crates/feilian-exec/tests/escape.rs` holds
+   the assertions on both platforms.
 2. Secrets in the OS keychain (`keyring` crate); `.env` only as a fallback.
 3. UDS permissions `0600` plus peer credential checks (`SO_PEERCRED` / `LOCAL_PEERCRED`).
 4. **Web is the only inbound surface; the daemon binds loopback only behind Pingclair.** IM adapters

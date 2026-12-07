@@ -33,6 +33,7 @@ use tokio::process::Command;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+mod secrets;
 
 /// Whether a real sandbox is available here.
 ///
