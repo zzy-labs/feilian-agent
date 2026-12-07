@@ -6,6 +6,8 @@
 
 use feilian_client::Client;
 use feilian_protocol::{ServerEvent, SessionInfo, StoredMessage, TurnSummary};
+use std::io::IsTerminal;
+
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout};
 use ratatui::text::{Line, Text};
@@ -138,10 +140,15 @@ impl AppState {
 
 #[derive(Debug, thiserror::Error)]
 pub enum TuiError {
-    #[error("daemon connection failed")]
+    // Keep the cause: the client's message names the socket path and suggests
+    // `feilian serve`. Swallowing it produced "daemon connection failed" with no
+    // way to find out why.
+    #[error("{0}")]
     Client(#[from] feilian_client::ClientError),
     #[error("terminal error")]
     Terminal(#[from] std::io::Error),
+    #[error("feilian tui needs an interactive terminal; stdout is not a tty")]
+    NotATerminal,
 }
 
 pub type Result<T> = std::result::Result<T, TuiError>;
@@ -178,6 +185,12 @@ pub async fn run() -> Result<()> {
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<DoneMessage>();
 
     let (session_tx, mut session_rx) = mpsc::unbounded_channel::<SessionUpdate>();
+
+    // `ratatui::init` panics with "Device not configured" when stdout is not a
+    // tty. A panic tells the user nothing; refuse with a sentence instead.
+    if !std::io::stdout().is_terminal() {
+        return Err(TuiError::NotATerminal);
+    }
 
     let mut terminal = ratatui::init();
     let mut client_slot = Some(client);

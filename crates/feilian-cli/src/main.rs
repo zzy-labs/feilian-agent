@@ -27,6 +27,7 @@ fn main() -> ExitCode {
     let result = match args.get(1).map(String::as_str) {
         Some("serve") => runtime.block_on(serve()),
         Some("tui") => runtime.block_on(async {
+            ensure_daemon().await?;
             feilian_tui::run().await?;
             Ok::<(), Box<dyn Error>>(())
         }),
@@ -73,6 +74,7 @@ fn main() -> ExitCode {
 async fn serve() -> Result<(), Box<dyn Error>> {
     let home = feilian_home();
     std::fs::create_dir_all(&home)?;
+    load_local_secrets(&home);
 
     let store = Arc::new(Store::open(home.join("state.db"))?);
 
@@ -173,6 +175,83 @@ fn dump_prompt(variant: feilian_prompts::Variant) {
         Ok(rendered) => print!("{}", feilian_prompts::dump(&rendered)),
         Err(error) => eprintln!("failed to render the prompt: {error}"),
     }
+}
+
+/// Start the daemon if its socket is not there yet.
+///
+/// The architecture promises this: a client should not require the user to know
+/// that a daemon exists, let alone to start one in another terminal.
+async fn ensure_daemon() -> Result<(), Box<dyn Error>> {
+    let socket = feilian_home().join("feilian.sock");
+    if socket.exists() {
+        return Ok(());
+    }
+
+    // Spawning our own daemon is not a tool execution: it must not be sandboxed,
+    // and it inherits this process's environment (which is where the API key is).
+    #[allow(clippy::disallowed_methods)]
+    let child = std::process::Command::new(std::env::current_exe()?)
+        .arg("serve")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+
+    match child {
+        Ok(_) => eprintln!("starting the daemon…"),
+        Err(error) => {
+            return Err(format!(
+                "cannot reach the daemon at {} and failed to start one: {error}",
+                socket.display()
+            )
+            .into());
+        }
+    }
+
+    // Wait for the socket to appear rather than guessing a sleep duration.
+    for _ in 0..50 {
+        if socket.exists() {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    Err(format!(
+        "the daemon did not come up on {}; run `feilian serve` to see why",
+        socket.display()
+    )
+    .into())
+}
+
+/// Load `secrets.env` from the Feilian home if the provider key is not already in
+/// the environment. Saves the user from exporting it in every terminal.
+fn load_local_secrets(home: &std::path::Path) {
+    if std::env::var_os("DEEPSEEK_API_KEY").is_some()
+        || std::env::var_os("OPENROUTER_API_KEY").is_some()
+    {
+        return;
+    }
+    let Ok(content) = std::fs::read_to_string(home.join("secrets.env")) else {
+        return;
+    };
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if std::env::var_os(key).is_some() {
+            continue;
+        }
+        // Safety: called once at startup, before any threads read the environment.
+        unsafe { std::env::set_var(key, value.trim()) };
+    }
+    eprintln!(
+        "loaded credentials from {}",
+        home.join("secrets.env").display()
+    );
 }
 
 fn feilian_home() -> std::path::PathBuf {
