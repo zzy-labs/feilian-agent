@@ -1,6 +1,6 @@
 # ADR 0001: How much of codex's sandbox do we actually embed?
 
-- Status: **open** — decision needed
+- Status: **accepted** — option C, implementation not started
 - Date: 2026-12-07
 - Related: architecture D1, AGENTS.md invariant 4
 
@@ -46,7 +46,51 @@ tested policy logic. Cost: a fork to maintain, and the API surface mentions prox
 **D. Wait for rama to adopt hickory-proto 0.26.** Zero work now, but blocks any serious security
 audit indefinitely and depends on a third party's roadmap.
 
-## Recommendation
+## Decision
+
+**C** — fork `codex-sandboxing`, make `codex-network-proxy` optional behind a default-on feature,
+and offer the gate upstream.
+
+Fork: `zzy-labs/codex` (created 2026-12-07), branch `feilian/optional-managed-network`.
+Our build depends on the fork with `default-features = false`.
+
+### Measured scope (2026-12-07)
+
+The coupling is wider than it first looks, but concentrated:
+
+| Area | References |
+|---|---|
+| `manager.rs` | 11 |
+| `violation.rs` | 8 |
+| `seatbelt.rs` / `linux.rs` | 4 each |
+| `windows.rs` / `windows_mxc.rs` / `lib.rs` | 3 / 2 / 1 |
+| **production total** | **33** |
+| tests (`manager_tests` 38, `seatbelt_tests` 16, `violation_tests` 7, `seatbelt_tls_tests` 6, others 5) | ~72 |
+
+Production sites are the real work; the test files can be gated wholesale by module.
+
+### Implementation plan
+
+1. `sandboxing/Cargo.toml`: `managed-network = ["dep:codex-network-proxy"]`, `default = ["managed-network"]`,
+   dependency `optional = true`. Upstream behaviour is unchanged by default.
+2. Gate the proxy-facing API in `manager.rs` (`SandboxCommand::managed_network`,
+   `SandboxExecRequest::network`, `SandboxNetwork::proxy`, the `EnvironmentNetworkProxy` error
+   variant) and the transform branches that consume them.
+3. Gate the backend network-policy builders in `seatbelt.rs` / `linux.rs` / `windows*.rs`; with the
+   feature off they must always resolve to "no proxy, no managed enforcement".
+4. Gate `violation.rs`'s `BlockedRequest`-based variants.
+5. Test modules that construct proxy types get `#![cfg(feature = "managed-network")]`.
+
+### Verification loop (important)
+
+Do **not** verify inside the codex workspace: resolving it pulls all ~140 members and the
+chromium/abseil submodule. Verify from our repo instead — point the dependency at the fork branch
+with `default-features = false` and run `just ci`. That builds only the needed subgraph.
+
+Success criteria: `just ci` green, and `cargo deny check` clean **after deleting every entry from
+the temporary ignore list in `deny.toml`**.
+
+## Recommendation (superseded by the decision above)
 
 **B**, with codex kept as the reference implementation we read and borrow profiles from. The
 sandbox surface we need is small and stable — writable roots, read-only everything else, no
