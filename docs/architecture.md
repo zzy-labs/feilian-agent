@@ -5,10 +5,15 @@
 
 ## 1. Positioning
 
-A local AI agent for public distribution: **single-binary** (macOS / Linux), fast startup, no
-language runtime dependency. **Security isolation** is the differentiator — every code execution
-runs inside a sandbox with explicit approval and execution policy. Feature scope follows
-hermes-agent: sessions, skills, memory, subagents, scheduled tasks, IM integrations.
+A personal AI agent whose point of entry is the place you already are: a phone IM, a web page, or a
+terminal. One daemon, three doors, the same conversation.
+
+The interaction model — tool loop, permission decisions, prompt structure — follows **Claude
+Code**, because that is the part that has been battle-tested by a mass of developers. The
+cross-session parts — memory, scheduling, channel adapters — follow **hermes-agent**, because
+Claude Code does not have them.
+
+Single binary, macOS and Linux, published as a free-standing daemon that an IM client can reach.
 
 ## 2. Decisions
 
@@ -16,12 +21,15 @@ hermes-agent: sessions, skills, memory, subagents, scheduled tasks, IM integrati
 |---|---|---|
 | D1 | codex reuse | **Reference, not dependency.** Codex informs our sandbox policy vocabulary, tool definition shape, and event model; `feilian-exec` implements the sandbox itself (ADR 0001). No codex crate is linked |
 | D2 | Product shape | **daemon + thin clients**; the daemon is the single session authority |
-| D3 | v1 scope | Session persistence + FTS, skills, long-term memory, parallel subagents, cron, IM gateway |
+| D3 | v1 scope | Session persistence + FTS, skills, memory **with curation**, parallel subagents, cron, IM gateway, web chat |
 | D4 | Priorities | Single-binary distribution / performance, security isolation, public product |
-| D5 | IM platforms | Telegram, Feishu/Lark, DingTalk, WeCom, QQ (**no personal WeChat**) |
+| D5 | IM platforms | **Feishu first, then Telegram**; DingTalk, WeCom and QQ are deferred. No personal WeChat |
 | D6 | Model access | OpenAI Responses, OpenAI-compatible (Chinese vendors + OpenRouter), Anthropic |
 | D7 | License | Apache-2.0 |
-| D8 | User model | **Single user, local**; the daemon listens on a UDS only, never the public internet |
+| D8 | Deployment | Daemon on a VPS. Local clients over UDS; IM over **outbound** long connections (no inbound port); the web chat needs its own auth because it is the only inbound surface |
+| D10 | Feature source | **Claude Code is the reference for flow, tools, prompts and permissions.** hermes is the reference only for cross-session memory, scheduling and channel adapters |
+| D11 | Memory | hermes-style: persistent notes, search over past sessions, a user profile, **and automatic curation** |
+| D12 | Front ends | TUI, IM (Feishu + Telegram first), and a web chat. One session, three doors |
 | D9 | Branding | `feilian` / 飞廉 (binary name `feilian`, home `~/.feilian/`) |
 
 ## 3. Process model
@@ -235,9 +243,17 @@ else waits for the next session.
 - Skills: `SKILL.md` + YAML frontmatter, `skills/<category>/<name>/`, user dir `~/.feilian/skills/`,
   agentskills.io compatible. v1 does load / list / view / manual create; auto-generation and
   self-improvement come later.
-- Memory: `MEMORY.md` + `USER.md`, entry separator `\n§\n`, character budget, injected into the
-  system prompt. **Scan writes for prompt-injection patterns** — memory lands in the system prompt,
-  which makes it a high-value injection target.
+- Memory: persistent notes in two scopes (`user`: who they are, `memory`: what was learned about the
+  work), injected as a prompt section, ordered by key so the block stays byte-stable. **Scan writes
+  for prompt-injection patterns** — memory lands in the system prompt, which makes it a high-value
+  injection target.
+- **Curation is in** (D11): while idle, an auxiliary model reviews recent sessions and proposes
+  merges, rewrites and archives of existing notes. Two rules keep it honest, because hermes' version
+  is the part its users cannot predict:
+  1. **Every curation action is logged** as an event with the before/after note, so the transcript
+     answers "who changed what and when".
+  2. **Archive, never delete.** A note removed by curation must be recoverable; a bad edit is then a
+     nuisance instead of a loss.
 
 ## 12. Subagents
 
@@ -265,16 +281,16 @@ pub trait ImAdapter {
 Adapters handle ingress/egress only; session binding, approval, and rate limiting live in the
 gateway.
 
-Platforms and transport (D5):
+Platforms and transport (D5), in build order:
 
 | Platform | Transport | Notes |
 |---|---|---|
-| Telegram | Bot API long polling | First: simplest, no review process |
-| Feishu / Lark | Official open platform, WebSocket | Most complete bot capabilities; second |
-| DingTalk | Official Stream mode | Weaker docs/SDK than Feishu |
-| WeCom | App messages + callback | Heavier permission/review flow |
-| QQ | Official Bot API | Open ecosystem, last |
-| ~~personal WeChat~~ | — | Unofficial protocol, ban and compliance risk; **explicitly out of scope** |
+| **Feishu / Lark** | Official open platform, **outbound WebSocket** | First: no inbound port, no domain, no certificate — a VPS dials out. Approval arrives as a card with buttons |
+| **Telegram** | Bot API long polling | Second: proves the adapter trait carries a second platform without special cases |
+| DingTalk / WeCom / QQ | Stream mode / callback / Bot API | Deferred until the first two are boring to maintain |
+
+One rule for every adapter: **the daemon dials out, it never listens.** That keeps the deployment
+story to "a VPS with no inbound ports except the web chat".
 
 The unattended approval downgrade (§7.2) matters most on IM: no interactive approval, dangerous
 commands rejected outright.
@@ -292,20 +308,26 @@ commands rejected outright.
 1. Sandbox denies network by default; default policy is `workspace-write`.
 2. Secrets in the OS keychain (`keyring` crate); `.env` only as a fallback.
 3. UDS permissions `0600` plus peer credential checks (`SO_PEERCRED` / `LOCAL_PEERCRED`).
-4. Memory and skill writes pass a threat scan before landing.
-5. Unattended sessions never use interactive approval (§7.2).
-6. Telemetry off by default and opt-in only.
+4. **The web chat is the only inbound surface.** IM adapters dial out; the daemon never listens for
+   them. The web listener therefore needs its own auth (a token issued at first run, stored like a
+   secret) and must refuse to start without one.
+5. Memory and skill writes pass a threat scan before landing.
+6. Unattended sessions never use interactive approval (§7.2).
+7. Telemetry off by default and opt-in only.
 
 ## 17. Milestones
 
+Order follows the product: the IM door is the reason the project exists.
+
 | Stage | Contents | Acceptance |
 |---|---|---|
-| **M0** ✅ | Skeleton: workspace + protocol + store + provider(chat_completions) + core loop + exec(sandbox) + `feilian run` | On macOS and linux-box, "model runs `ls` and summarizes" works, and the sandbox is proven (write to `/etc` denied, network blocked) |
-| **M1** ✅ | Daemon split + event log + TUI + 3-layer approval + history replay | Kill the TUI, reconnect; session and output resume from where they stopped |
-| **M2** (in progress) | Config + multi-wire providers + core file/search/web tools + skills/memory + two-stage compaction | Read/edit/search tools, prompt caching, and two-stage compaction survive long sessions |
-| **M3** | Multi-client broadcast + interruption triad (`steer`/`redirect`) + subagents (`delegate_task`) | Two clients watch one session without stepping on each other |
-| **M4** | cron + IM (Telegram first, then Feishu/Lark) | An unattended scheduled task runs, and dangerous commands are rejected |
-| **M5** | Packaging: macOS signing/notarization, Linux distribution, auto-update | One command on a clean machine, `feilian` works |
+| **M0–M2** ✅ | Sandbox, store, provider, turn loop, tools, approval, prompts, TUI, memory notes, compaction | Done; verified on both platforms and against live models |
+| **M3** 🟡 | Subagents (`delegate_task`), multi-client broadcast | Two clients watch one session; a child agent returns a summary |
+| **M4** | **Feishu adapter over a long connection**: message → turn → tools → streamed reply → card approval | A conversation in Feishu completes a task with a tool call, and a destructive command waits for a card tap |
+| **M5** | Telegram adapter | The same adapter trait carries a second platform without special cases |
+| **M6** | Web chat + auth | A browser session joins a conversation the TUI started |
+| **M7** | cron delivery | A scheduled task runs unattended and posts its result to IM |
+| **M8** | Memory depth: session search tool, user profile, curation | Curation actions appear in the transcript; an archived note can be restored |
 
 ## 18. Risks
 
