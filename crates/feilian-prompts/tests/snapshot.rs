@@ -15,6 +15,7 @@ use feilian_prompts::{PromptContext, Variant, compaction, dump, reviewer, skill,
 
 fn context() -> PromptContext {
     PromptContext {
+        persona: None,
         os: "linux".to_owned(),
         shell: "bash".to_owned(),
         workspace: "/home/dev/project".to_owned(),

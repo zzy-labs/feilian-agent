@@ -50,6 +50,12 @@ pub struct PromptContext {
     pub shell: String,
     pub workspace: String,
     pub model: String,
+    /// The user's own description of the agent, from `<home>/persona.md`.
+    ///
+    /// Appended after the identity rather than replacing it: a persona describes
+    /// who the agent is, and dropping the rest of the prompt would take the tool,
+    /// approval and untrusted-input rules with it.
+    pub persona: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,17 +138,37 @@ pub fn system(context: &PromptContext, variant: Variant) -> Result<Rendered> {
         .next()
         .ok_or_else(|| PromptError::Missing("environment".to_owned()))?;
 
-    Ok(Rendered {
-        sections: vec![
-            Section {
-                name: "identity",
-                text: render(&load("system", variant)?, &variables)?,
-                cacheable: true,
-            },
-            env_section,
-        ],
-        variant,
-    })
+    let mut sections = vec![Section {
+        name: "identity",
+        text: render(&load("system", variant)?, &variables)?,
+        cacheable: true,
+    }];
+
+    // Persona sits directly after the identity and before skills and memory: it
+    // answers "who are you", while those answer "what can you do" and "what do you
+    // remember". An empty file is the same as no file, so a cleared editor tab does
+    // not leave an empty heading in the prompt.
+    if let Some(persona) = context
+        .persona
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        let mut persona_variables = HashMap::new();
+        persona_variables.insert("persona", persona);
+        sections.push(Section {
+            name: "persona",
+            text: render(&load("persona", Variant::Default)?, &persona_variables)?,
+            // Stable within a session, so it belongs in the cached prefix. Editing
+            // it mid-session is the one user-driven cache break we accept: an IM user
+            // expects the new personality on the next message, not the next session.
+            cacheable: true,
+        });
+    }
+
+    sections.push(env_section);
+
+    Ok(Rendered { sections, variant })
 }
 
 /// Environment context section appended after the static system identity.
@@ -439,6 +465,7 @@ fn embedded(name: &str, variant: Variant) -> Option<String> {
         ("skill", _) => include_str!("../prompts/skill.md"),
         ("memory", _) => include_str!("../prompts/memory.md"),
         ("skills", _) => include_str!("../prompts/skills.md"),
+        ("persona", _) => include_str!("../prompts/persona.md"),
         ("subagent-explore", _) => include_str!("../prompts/subagent-explore.md"),
         ("subagent-plan", _) => include_str!("../prompts/subagent-plan.md"),
         ("subagent-general", _) => include_str!("../prompts/subagent-general.md"),
@@ -457,7 +484,38 @@ mod tests {
             shell: "zsh".to_owned(),
             workspace: "/tmp/ws".to_owned(),
             model: "test-model".to_owned(),
+            persona: None,
         }
+    }
+
+    #[test]
+    fn a_persona_is_appended_after_the_identity_and_stays_cacheable() {
+        let mut with_persona = context();
+        with_persona.persona = Some("Speak like a laconic ship's captain.".to_owned());
+
+        let rendered = system(&with_persona, Variant::Default).expect("render");
+        let names: Vec<_> = rendered.sections.iter().map(|s| s.name).collect();
+        assert_eq!(names, vec!["identity", "persona", "environment"]);
+        assert!(rendered.sections[1].cacheable);
+        assert!(rendered.sections[1].text.contains("laconic ship's captain"));
+    }
+
+    #[test]
+    fn a_blank_persona_adds_nothing() {
+        // A cleared editor tab must not leave an empty heading in the prompt.
+        let mut blank = context();
+        blank.persona = Some("   \n  ".to_owned());
+        let rendered = system(&blank, Variant::Default).expect("render");
+        assert_eq!(rendered.sections.len(), 2);
+    }
+
+    #[test]
+    fn braces_in_a_persona_are_text_not_placeholders() {
+        // Users write prose, and prose contains things that look like templates.
+        let mut odd = context();
+        odd.persona = Some("Use {{braces}} freely.".to_owned());
+        let rendered = system(&odd, Variant::Default).expect("render");
+        assert!(rendered.sections[1].text.contains("{{braces}}"));
     }
 
     #[test]

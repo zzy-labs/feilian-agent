@@ -146,6 +146,7 @@ impl Gateway {
                 .unwrap_or_else(|| "sh".to_owned()),
             workspace: workspace.display().to_string(),
             model: self.model.model.clone(),
+            persona: feilian_config::read_persona(),
         };
 
         let system_blocks = match feilian_prompts::system(&prompt_context, variant) {

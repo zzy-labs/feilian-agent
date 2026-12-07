@@ -359,6 +359,7 @@ async fn list_sessions() -> Result<(), Box<dyn Error>> {
 fn dump_prompt(variant: feilian_prompts::Variant) {
     let (_provider, model) = feilian_config::resolve_display_settings(&feilian_home());
     let context = feilian_prompts::PromptContext {
+        persona: feilian_config::read_persona(),
         os: std::env::consts::OS.to_owned(),
         shell: std::env::var("SHELL")
             .ok()

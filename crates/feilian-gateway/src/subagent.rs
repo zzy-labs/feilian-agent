@@ -130,6 +130,9 @@ impl GatewaySubagentRunner {
                     .unwrap_or_else(|| "sh".to_owned()),
                 workspace: self.parent_workspace.display().to_string(),
                 model: self.gateway.model.model.clone(),
+                // A subagent inherits nothing about tone: its prompt is role-first,
+                // and a persona written for a chat surface would fight the subtask.
+                persona: None,
             },
             variant,
         )

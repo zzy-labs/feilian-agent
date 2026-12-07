@@ -582,6 +582,7 @@ dependencies = [
 name = "feilian-tools"
 version = "0.1.0"
 dependencies = [
+ "feilian-config",
  "feilian-exec",
  "feilian-memory",
  "feilian-provider",

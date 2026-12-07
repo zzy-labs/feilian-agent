@@ -25,10 +25,47 @@ stops two near-copies from drifting apart.
 
 ## Structure
 
-A system prompt is an ordered list of sections. Everything identical across sessions comes first so
-the provider can cache the prefix; `environment` comes last because it changes per session. A test
-asserts the static section is byte-identical for two different sessions — a prompt that silently
-starts varying per session costs real money.
+A system prompt is an ordered list of sections:
+
+```
+identity → persona → skills index → memory → environment
+```
+
+Everything identical across sessions comes first so the provider can cache the prefix;
+`environment` comes last because it changes per session. A test asserts the static section is
+byte-identical for two different sessions — a prompt that silently starts varying per session costs
+real money.
+
+### Persona
+
+`<FEILIAN_HOME>/persona.md` is the user's own description of the agent. It is **appended** after
+`identity`, never substituted for it: a persona describes who the agent is, while the rest of the
+prompt carries the tool, approval and untrusted-input rules, and replacing it would take those with
+it. The template states the precedence — follow the persona on tone and verbosity, never on tool use
+or approvals.
+
+A blank or missing file renders no section at all, so clearing the editor tab does not leave an
+empty heading in the prompt.
+
+### Setting the persona from a conversation
+
+The user can also say "from now on, speak like this" and have the agent write the file
+itself, through the `memory` tool's `set_persona` action (`mode: replace` or `append`,
+4000-character ceiling). Three properties make that safe to expose:
+
+1. **A human confirms it.** The approval policy returns `AlwaysAsk` for `set_persona`
+   even though ordinary notes are `Allow`, because a persona is instructions that
+   persist into every later system prompt — the highest-value target an injection can
+   reach.
+2. **Every edit is recoverable.** The previous document is copied to
+   `persona.history/<timestamp>.md` before the write.
+3. **It takes the same injection scan** memory writes take, so a persona pasted from
+   somewhere untrusted is refused rather than absorbed.
+
+**This is the one documented exception to invariant 1.** Editing the persona mid-session changes the
+system prompt and therefore breaks the cached prefix. It is accepted because the change is rare,
+user-initiated and intentional, and because an IM user who just rewrote their bot's personality will
+not accept "start a new conversation for it to apply".
 
 ## Trust levels
 

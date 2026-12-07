@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 feilian-exec.workspace = true
+feilian-config.workspace = true
 feilian-memory.workspace = true
 feilian-provider.workspace = true
 feilian-skills.workspace = true

@@ -37,7 +37,12 @@ impl Tool for Memory {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["set", "remove"] },
+                    "action": { "type": "string", "enum": ["set", "remove", "set_persona"] },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["replace", "append"],
+                        "description": "set_persona only: replace the document, or add to it"
+                    },
                     "scope": {
                         "type": "string",
                         "enum": ["user", "memory"],
@@ -72,6 +77,10 @@ impl Tool for Memory {
                 .get("key")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
+
+            if action == "set_persona" {
+                return self.write_persona(arguments).await;
+            }
 
             if key.is_empty() || !matches!(scope, "user" | "memory") {
                 return ToolOutput::error("memory needs a non-empty key and a valid scope");
@@ -111,5 +120,42 @@ impl Tool for Memory {
                 other => ToolOutput::error(format!("unknown memory action: {other}")),
             }
         })
+    }
+}
+
+impl Memory {
+    /// The persona is prose that lands in the system prompt of every request, so this
+    /// path is separate from notes: it is longer, it is a single document, and the
+    /// approval policy makes a human confirm it.
+    async fn write_persona(&self, arguments: Value) -> ToolOutput {
+        let content = arguments
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if content.trim().is_empty() {
+            return ToolOutput::error("set_persona needs the persona text in `content`");
+        }
+
+        // A persona is instructions to the agent, so it takes the same scan memory
+        // writes take: a persona that arrived from somewhere untrusted is exactly the
+        // injection this scanner exists for.
+        if let Err(threat) = feilian_memory::scan_text(content) {
+            return ToolOutput::error(format!("persona write blocked: {threat}"));
+        }
+
+        let mode = match arguments.get("mode").and_then(Value::as_str) {
+            Some("replace") => feilian_config::PersonaMode::Replace,
+            _ => feilian_config::PersonaMode::Append,
+        };
+
+        match feilian_config::write_persona(content, mode) {
+            Ok(path) => ToolOutput::success(format!(
+                "persona saved to {} ({} chars, {:?}); it applies from the next turn",
+                path.display(),
+                content.trim().chars().count(),
+                mode
+            )),
+            Err(error) => ToolOutput::error(error.to_string()),
+        }
     }
 }

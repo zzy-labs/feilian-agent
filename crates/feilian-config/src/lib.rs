@@ -37,6 +37,8 @@ pub enum ConfigError {
         field: &'static str,
         hint: String,
     },
+    #[error("invalid persona: {0}")]
+    InvalidPersona(String),
     #[error("keychain error: {0}")]
     Keychain(String),
 }
@@ -283,6 +285,103 @@ pub struct ResolvedConfig {
 }
 
 /// Default `FEILIAN_HOME`: `$FEILIAN_HOME` or `$HOME/.feilian`.
+/// Where the user's persona lives. A file rather than a config key: it is prose, it is
+/// long, and users expect to open it in an editor.
+pub fn persona_path() -> PathBuf {
+    feilian_home().join("persona.md")
+}
+
+/// The persona text, or `None` when the file is absent, unreadable or blank.
+///
+/// A missing file must stay the quiet default: an agent with no persona is the
+/// normal case, not an error worth failing a turn over.
+pub fn read_persona() -> Option<String> {
+    let text = std::fs::read_to_string(persona_path()).ok()?;
+    if text.trim().is_empty() {
+        return None;
+    }
+    Some(text)
+}
+
+/// How a persona write combines with what is already there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PersonaMode {
+    /// Replace the whole document.
+    Replace,
+    /// Add a paragraph to the end.
+    Append,
+}
+
+/// Ceiling for the persona document.
+///
+/// The persona lands in the system prompt of every request, so an unbounded file is a
+/// permanent cost on every turn. 4000 characters is roughly a page: enough for a voice
+/// and a few rules, small enough that nobody pays for a novel.
+pub const PERSONA_MAX_CHARS: usize = 4000;
+
+/// Write the persona, keeping the previous version.
+///
+/// The backup is not decoration: the agent can edit its own persona through the
+/// conversation, and an edit made in response to a bad instruction must be
+/// recoverable. Files are timestamped rather than versioned so a shell listing shows
+/// the order without parsing.
+pub fn write_persona(content: &str, mode: PersonaMode) -> Result<PathBuf> {
+    write_persona_in(&feilian_home(), content, mode)
+}
+
+/// `write_persona` against an explicit home, so a test does not have to mutate the
+/// process environment.
+pub fn write_persona_in(
+    home: &std::path::Path,
+    content: &str,
+    mode: PersonaMode,
+) -> Result<PathBuf> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return Err(ConfigError::InvalidPersona(
+            "the persona text is empty".to_owned(),
+        ));
+    }
+
+    let path = home.join("persona.md");
+    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+
+    let combined = match mode {
+        PersonaMode::Replace => trimmed.to_owned(),
+        PersonaMode::Append if existing.trim().is_empty() => trimmed.to_owned(),
+        PersonaMode::Append => format!("{}\n\n{trimmed}", existing.trim_end()),
+    };
+
+    let length = combined.chars().count();
+    if length > PERSONA_MAX_CHARS {
+        return Err(ConfigError::InvalidPersona(format!(
+            "the persona would be {length} characters, over the {PERSONA_MAX_CHARS} limit; \
+             shorten it or replace it instead of appending"
+        )));
+    }
+
+    if !existing.trim().is_empty() {
+        save_persona_backup(home, &existing)?;
+    }
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&path, format!("{combined}\n"))?;
+    Ok(path)
+}
+
+fn save_persona_backup(home: &std::path::Path, previous: &str) -> Result<()> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    let dir = home.join("persona.history");
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join(format!("{stamp}.md")), previous)?;
+    Ok(())
+}
+
 pub fn feilian_home() -> PathBuf {
     if let Ok(home) = std::env::var("FEILIAN_HOME")
         && !home.is_empty()
