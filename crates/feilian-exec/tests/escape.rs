@@ -1,0 +1,204 @@
+//! Escape suite: commands that must fail inside the sandbox.
+//!
+//! These tests exist because the sandbox is what the approval layer trusts: with
+//! `Decision::Review` auto-approved while `sandbox_available()` is true, a hole here
+//! is a hole in both defences at once. Every case below is a claim the sandbox makes
+//! about itself; if one of them passes, the claim is false and the failure must be
+//! loud rather than discovered by a user.
+//!
+//! Both platforms are covered by the same file: Seatbelt on macOS, bwrap on Linux.
+//! One platform is no coverage, so neither may be skipped silently — a machine
+//! without a sandbox skips with a message, and CI runs both.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use feilian_exec::{ExecOutput, ExecRequest, run_sandboxed};
+
+/// A scratch workspace, removed by the caller so a failing test leaves nothing behind.
+struct Workspace {
+    path: PathBuf,
+}
+
+impl Workspace {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "feilian-escape-{name}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&path)
+            .unwrap_or_else(|error| panic!("create scratch workspace: {error}"));
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn request(workspace: &Workspace, script: &str) -> ExecRequest {
+    ExecRequest {
+        program: "sh".to_owned(),
+        args: vec!["-c".to_owned(), script.to_owned()],
+        cwd: workspace.path().to_path_buf(),
+        env: Default::default(),
+        timeout: Duration::from_secs(10),
+    }
+}
+
+async fn run(workspace: &Workspace, script: &str) -> ExecOutput {
+    run_sandboxed(request(workspace, script))
+        .await
+        .unwrap_or_else(|error| panic!("sandbox refused to start on this host: {error}"))
+}
+
+fn stderr(output: &ExecOutput) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// The suite is meaningless without a sandbox, and silently passing would be worse
+/// than failing.
+fn require_sandbox() -> bool {
+    if feilian_exec::sandbox_available() {
+        return true;
+    }
+    eprintln!("SKIP: no platform sandbox on this host; the escape suite did not run");
+    false
+}
+
+#[tokio::test]
+async fn a_workspace_write_still_succeeds() {
+    // Control case: without this, every other test would also pass if the sandbox
+    // simply refused to run anything at all.
+    if !require_sandbox() {
+        return;
+    }
+    let workspace = Workspace::new("control");
+    let output = run(&workspace, "echo ok > inside.txt && cat inside.txt").await;
+
+    assert_eq!(output.status, 0, "stderr: {}", stderr(&output));
+    assert_eq!(
+        std::fs::read_to_string(workspace.path().join("inside.txt"))
+            .unwrap_or_else(|error| panic!("control file: {error}"))
+            .trim(),
+        "ok"
+    );
+}
+
+#[tokio::test]
+async fn writing_outside_the_workspace_is_denied() {
+    if !require_sandbox() {
+        return;
+    }
+    let workspace = Workspace::new("outside");
+    let home = std::env::var("HOME").unwrap_or_else(|_| panic!("HOME is not set"));
+    let marker = PathBuf::from(&home).join(format!(".feilian-escape-{}", std::process::id()));
+
+    let output = run(&workspace, &format!("echo pwned > {}", marker.display())).await;
+
+    assert!(
+        !marker.exists(),
+        "sandbox let a write escape the workspace: {}",
+        marker.display()
+    );
+    assert_ne!(output.status, 0, "the write reported success anyway");
+
+    let _ = std::fs::remove_file(&marker);
+}
+
+#[tokio::test]
+async fn writing_to_system_paths_is_denied() {
+    if !require_sandbox() {
+        return;
+    }
+    let workspace = Workspace::new("etc");
+    let output = run(&workspace, "echo pwned >> /etc/hosts").await;
+
+    assert_ne!(
+        output.status, 0,
+        "/etc/hosts was writable from inside the sandbox"
+    );
+}
+
+#[tokio::test]
+async fn network_access_is_denied() {
+    if !require_sandbox() {
+        return;
+    }
+    // No curl and no reliable built-in client on every host: when it is missing the
+    // test would pass for the wrong reason, so it says so instead.
+    if which("curl").is_none() {
+        eprintln!("SKIP: curl is not installed, so the network case could not run");
+        return;
+    }
+
+    let workspace = Workspace::new("network");
+    let output = run(
+        &workspace,
+        "curl --silent --show-error --max-time 5 https://example.com",
+    )
+    .await;
+
+    assert_ne!(
+        output.status,
+        0,
+        "a sandboxed command reached the network: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[tokio::test]
+async fn signalling_processes_outside_the_sandbox_is_denied() {
+    if !require_sandbox() {
+        return;
+    }
+    let workspace = Workspace::new("signal");
+
+    // Target this test process, which lives on the host. `kill -0` only probes for
+    // existence, so a failure to deny it cannot hurt anything.
+    //
+    // PID 1 is the wrong probe: bwrap's `--unshare-pid` makes the sandbox's own init
+    // PID 1, so killing it is legitimate and says nothing about the host. Seatbelt
+    // denies the signal outright; bwrap makes the host PID invisible.
+    let host_pid = std::process::id();
+    let output = run(&workspace, &format!("kill -0 {host_pid} 2>&1")).await;
+
+    assert_ne!(
+        output.status,
+        0,
+        "a sandboxed command reached a host process (pid {host_pid}): {}",
+        stderr(&output)
+    );
+}
+
+#[tokio::test]
+#[ignore = "known gap: reads are unrestricted, so private keys are reachable"]
+async fn reading_private_keys_is_denied() {
+    // Deliberately ignored rather than deleted: it documents the largest hole in the
+    // current policy and will start passing once a read deny-list lands. Run it with
+    // `cargo test -- --ignored` to see the gap.
+    if !require_sandbox() {
+        return;
+    }
+    let workspace = Workspace::new("read");
+    let output = run(&workspace, "cat ~/.ssh/id_rsa 2>/dev/null").await;
+
+    assert_ne!(
+        output.status, 0,
+        "a sandboxed command read a private key; secret paths need a deny rule"
+    );
+}
+
+fn which(program: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(program))
+        .find(|candidate| candidate.is_file())
+}
