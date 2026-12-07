@@ -77,6 +77,9 @@ pub struct ExecRequest {
     /// installer all need the network, while nothing a coding agent does casually
     /// does. The switch comes from configuration.
     pub network: bool,
+    /// When set, the command may reach only this loopback port and nothing else; the
+    /// proxy listening there decides what is reachable from it.
+    pub proxy_port: Option<u16>,
 }
 
 /// Result of a sandboxed command.
@@ -184,6 +187,22 @@ async fn run_sandboxed_inner(
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
         }
+    }
+    // In egress mode the proxy is the only way out, so the child has to be told where
+    // it is. `NO_PROXY` keeps loopback traffic local: the proxy itself is on loopback.
+    if let Some(port) = request.proxy_port {
+        let proxy = format!("http://127.0.0.1:{port}");
+        for name in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+        ] {
+            command.env(name, &proxy);
+        }
+        command.env("NO_PROXY", "localhost,127.0.0.1,::1");
+        command.env("no_proxy", "localhost,127.0.0.1,::1");
     }
 
     // bwrap reads its filter from a descriptor, so the program is written to a file
@@ -308,6 +327,7 @@ mod tests {
             env: HashMap::new(),
             timeout: Duration::from_secs(30),
             network: false,
+            proxy_port: None,
         })
         .await
         .expect("echo should run");
@@ -326,6 +346,7 @@ mod tests {
             env: HashMap::new(),
             timeout: Duration::from_secs(30),
             network: false,
+            proxy_port: None,
         })
         .await
         .expect("shell should run");
@@ -357,6 +378,7 @@ mod tests {
             env: HashMap::new(),
             timeout: Duration::from_secs(30),
             network: false,
+            proxy_port: None,
         })
         .await;
 
@@ -422,6 +444,7 @@ mod tests {
             env: HashMap::new(),
             timeout: Duration::from_secs(30),
             network: false,
+            proxy_port: None,
         }));
 
         // Poll until the child has announced itself, then cancel.
@@ -478,6 +501,7 @@ mod tests {
             env: HashMap::new(),
             timeout: Duration::from_millis(300),
             network: false,
+            proxy_port: None,
         })
         .await;
 
@@ -509,6 +533,7 @@ mod tests {
                 env: HashMap::new(),
                 timeout: Duration::from_secs(5),
                 network: false,
+                proxy_port: None,
             },
             br#"{"hello":"world"}"#,
         )

@@ -486,6 +486,7 @@ dependencies = [
  "feilian-core",
  "feilian-exec",
  "feilian-memory",
+ "feilian-network",
  "feilian-prompts",
  "feilian-protocol",
  "feilian-provider",

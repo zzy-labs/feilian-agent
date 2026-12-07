@@ -150,6 +150,24 @@ pub struct SandboxSection {
     /// paths that turn a prompt injection into an exfiltration.
     #[serde(default)]
     pub network: bool,
+    /// Domain allowlist. When set, the sandbox may reach only the proxy, and the
+    /// proxy may reach only these hosts.
+    ///
+    /// Enforced on macOS, where Seatbelt can allow outbound only to the proxy's
+    /// loopback port. Linux cannot enforce it without a user-space TCP stack, because
+    /// a network namespace with no route cannot reach a proxy, and a namespace with a
+    /// route is raw egress. Rather than degrade quietly, Linux refuses to start a turn
+    /// with this set.
+    #[serde(default)]
+    pub egress: EgressSection,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EgressSection {
+    #[serde(default)]
+    pub allow: Vec<String>,
+    #[serde(default)]
+    pub deny: Vec<String>,
 }
 
 /// On-disk `config.toml` representation.
@@ -312,6 +330,13 @@ pub fn sandbox_network(home: &std::path::Path) -> bool {
     load_file_config(home)
         .map(|cfg| cfg.sandbox.network)
         .unwrap_or(false)
+}
+
+/// The configured egress allowlist, if any.
+pub fn sandbox_egress(home: &std::path::Path) -> (Vec<String>, Vec<String>) {
+    load_file_config(home)
+        .map(|cfg| (cfg.sandbox.egress.allow, cfg.sandbox.egress.deny))
+        .unwrap_or_default()
 }
 
 pub fn read_persona() -> Option<String> {

@@ -37,6 +37,8 @@ pub use reviewer::{Judge, LlmJudge, Verdict};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GatewayError {
+    #[error("egress filtering is not enforceable here: {0}")]
+    EgressUnsupported(String),
     #[error("failed to bind the socket")]
     Bind(#[source] std::io::Error),
     #[error("failed to accept a connection")]
@@ -149,6 +151,11 @@ pub struct Gateway {
     pub(crate) session_modes: std::sync::Mutex<HashMap<String, ApprovalMode>>,
     /// Sessions whose client can answer an approval prompt.
     pub(crate) interactive_sessions: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// The egress proxy's port, when `[sandbox] egress.allow` is configured.
+    ///
+    /// `Some` means the sandbox may reach only this port and the proxy decides what is
+    /// reachable from there; `None` means the ordinary network posture applies.
+    pub(crate) egress_port: Option<u16>,
     /// Per-session read-before-write file state shared across turns.
     pub(crate) session_reads: std::sync::Mutex<HashMap<String, feilian_tools::ReadFileCache>>,
     /// Last reported input token count per session for budget-driven compaction.
@@ -156,9 +163,43 @@ pub struct Gateway {
 }
 
 impl Gateway {
+    /// Start the egress proxy if the configuration asks for one.
+    ///
+    /// Returns the bound port. A policy with no allow list is a configuration mistake
+    /// and is reported rather than silently treated as "no egress control".
+    pub async fn start_egress(allow: Vec<String>, deny: Vec<String>) -> Result<Option<u16>> {
+        if allow.is_empty() && deny.is_empty() {
+            return Ok(None);
+        }
+        if !cfg!(target_os = "macos") {
+            return Err(crate::GatewayError::EgressUnsupported(
+                "the egress allowlist needs a sandbox that can restrict outbound to the \
+                 proxy's port; on Linux a network namespace either has no route (so the \
+                 proxy is unreachable) or has a raw one (so nothing is filtered). Use \
+                 [sandbox] network = true for raw access until a user-space TCP stack \
+                 lands."
+                    .to_owned(),
+            ));
+        }
+        let policy = feilian_network::EgressPolicy::new(allow, deny);
+        let (address, _handle) = feilian_network::Proxy::new(policy)
+            .serve()
+            .await
+            .map_err(|error| crate::GatewayError::EgressUnsupported(error.to_string()))?;
+        tracing::info!(port = address.port(), "egress proxy listening on loopback");
+        Ok(Some(address.port()))
+    }
+
+    /// Record the egress proxy's port so turns can route through it.
+    pub fn with_egress_port(mut self, port: Option<u16>) -> Self {
+        self.egress_port = port;
+        self
+    }
+
     pub fn new(store: Arc<Store>, model: ModelConfig, workspace: impl Into<PathBuf>) -> Self {
         let judge = approver::auto_review_judge(&model);
         Self {
+            egress_port: None,
             store,
             model,
             workspace: workspace.into(),

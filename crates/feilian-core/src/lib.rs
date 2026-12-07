@@ -175,6 +175,8 @@ pub struct Agent<P: Provider> {
     subagent_runner: Option<Arc<dyn SubagentRunner>>,
     /// Whether sandboxed commands may reach the network.
     network: bool,
+    /// Egress proxy port; when set, the sandbox may reach only it.
+    proxy_port: Option<u16>,
 }
 
 impl<P: Provider> Agent<P> {
@@ -219,6 +221,7 @@ impl<P: Provider> Agent<P> {
             subagent_depth: 0,
             subagent_runner: None,
             network: false,
+            proxy_port: None,
         }
     }
 
@@ -288,6 +291,12 @@ impl<P: Provider> Agent<P> {
 
     /// Allow sandboxed commands to reach the network. Configuration decides this;
     /// nothing a model emits can turn it on.
+    /// Route sandboxed commands through the egress proxy.
+    pub fn with_proxy_port(mut self, port: Option<u16>) -> Self {
+        self.proxy_port = port;
+        self
+    }
+
     pub fn with_network(mut self, network: bool) -> Self {
         self.network = network;
         self
@@ -447,6 +456,7 @@ impl<P: Provider> Agent<P> {
 
             let batch_cfg = BatchConfig {
                 network: self.network,
+                proxy_port: self.proxy_port,
                 workspace: self.workspace.clone(),
                 session_id: session_id.to_owned(),
                 store: Arc::clone(&self.store),

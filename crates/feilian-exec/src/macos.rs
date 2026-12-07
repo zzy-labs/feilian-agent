@@ -24,7 +24,7 @@ pub(crate) fn wrap(request: &ExecRequest) -> Result<SandboxedCommand, ExecError>
     // Resolve symlinks so `/tmp` and `/private/tmp` cannot disagree between the
     // profile and the process's own view of the filesystem.
     let workspace = crate::resolve_workspace(&request.cwd)?;
-    let profile = build_profile(&workspace, request.network);
+    let profile = build_profile(&workspace, request.network, request.proxy_port);
 
     let mut args = Vec::with_capacity(request.args.len() + 3);
     args.push(OsString::from("-p"));
@@ -38,7 +38,7 @@ pub(crate) fn wrap(request: &ExecRequest) -> Result<SandboxedCommand, ExecError>
     })
 }
 
-fn build_profile(workspace: &Path, network: bool) -> String {
+fn build_profile(workspace: &Path, network: bool, proxy_port: Option<u16>) -> String {
     let mut writable = vec![
         workspace.to_path_buf(),
         PathBuf::from("/private/tmp"),
@@ -103,7 +103,15 @@ fn build_profile(workspace: &Path, network: bool) -> String {
     (subpath "/dev/fd"))
 {secret_block}{protected_block}{network_block}"#,
         base = include_str!("seatbelt_base.sbpl"),
-        network_block = if network {
+        network_block = if let Some(port) = proxy_port {
+            // Egress mode: the sandbox may reach the proxy and nothing else. This is
+            // the rule that makes the allowlist a boundary instead of a suggestion —
+            // a command that ignores the proxy variables still has nowhere to connect.
+            format!(
+                "\n; Egress mode: only the local proxy is reachable.\n(allow network-outbound (remote ip \"localhost:{port}\"))\n{}",
+                include_str!("seatbelt_network.sbpl")
+            )
+        } else if network {
             // Opt-in only: `ssh`, `git push` and package installers need sockets.
             // The socket allowance is ours: the reference injects its own upstream
             // rules, and its network file carries only the mach services and sysctls
@@ -123,7 +131,7 @@ mod tests {
 
     #[test]
     fn profile_allows_writes_only_under_granted_roots() {
-        let profile = build_profile(Path::new("/Users/example/project"), false);
+        let profile = build_profile(Path::new("/Users/example/project"), false, None);
         assert!(profile.contains("(deny default)"));
         assert!(profile.contains("(subpath \"/Users/example/project\")"));
         assert!(!profile.contains("network-outbound"));
@@ -131,7 +139,7 @@ mod tests {
 
     #[test]
     fn secret_paths_are_denied_after_the_read_allowance() {
-        let profile = build_profile(Path::new("/Users/example/project"), false);
+        let profile = build_profile(Path::new("/Users/example/project"), false, None);
         let allow = profile.find("(allow file-read*)").expect("read allowance");
         let deny = profile
             .find("(deny file-read*")

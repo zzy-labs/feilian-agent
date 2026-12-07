@@ -225,7 +225,11 @@ async fn serve() -> Result<(), Box<dyn Error>> {
 
     let cwd = std::env::current_dir()?;
     let im_enabled = feilian_im::any_enabled(&home);
-    let gateway = Arc::new(feilian_gateway::Gateway::new(store, model, cwd.clone()));
+    let (allow, deny) = feilian_config::sandbox_egress(&home);
+    let egress_port = feilian_gateway::Gateway::start_egress(allow, deny).await?;
+    let gateway = Arc::new(
+        feilian_gateway::Gateway::new(store, model, cwd.clone()).with_egress_port(egress_port),
+    );
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
 
     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
