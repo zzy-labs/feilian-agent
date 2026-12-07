@@ -1,0 +1,119 @@
+# Web Surface
+
+The web app is the product's primary surface: chat plus everything that cannot be done from a chat
+window — providers and keys, approval mode, skills, memory curation history, scheduled tasks.
+
+This document is a design, not an implementation record. Nothing here is built yet.
+
+## Constraints that shape it
+
+| Constraint | Consequence |
+|---|---|
+| Single-binary distribution | The SPA is compiled into the daemon; no CDN, no separate static host |
+| Daemon runs on a VPS behind Cloudflare | Auth is Cloudflare Access, and the daemon must verify the JWT itself |
+| Three front ends share one session | The SPA speaks the existing `feilian-protocol`, not a new API |
+| Most users never open a terminal | Every setting must be reachable from here, or it does not exist for them |
+
+## Stack
+
+| Layer | Choice | Why |
+|---|---|---|
+| UI | SPA (framework choice open — see §9) | Rich settings forms and a chat view; server-rendered HTML would need a build step anyway once we want a decent chat |
+| Build | Vite | Fast dev server, small production bundle, no framework lock-in |
+| Embedding | `include_dir` of the Vite output | `feilian-web` crate exposes the assets; the binary stays a single file |
+| Server | Axum | Small, tokio-native, good WebSocket and SSE support |
+| Transport | **One WebSocket carrying the existing protocol** | No second schema to keep in sync; replay and subscriptions already work |
+| Auth | Cloudflare Access JWT verification | Managed login, no password handling of our own |
+
+## Shape
+
+```
+Browser ──HTTPS──► Cloudflare (Access) ──Tunnel──► daemon:8080
+                                                      │
+                              GET /  ────────────────► embedded SPA
+                              GET /assets/*  ────────► embedded assets
+                              GET /api/ws  ──────────► JSON-RPC session
+```
+
+One origin, no CORS, no separate API host. The SPA is served from the same place the WebSocket
+lives, so cookies and CSRF rules stay simple.
+
+## Session transport
+
+The SPA opens `/api/ws` and sends the same `Request` frames the TUI sends over UDS:
+
+- `initialize`, `session/create`, `session/list`, `session/messages`, `session/events`,
+  `turn/start`, `turn/interrupt`, `approval/respond`.
+
+The daemon pushes `ServerEvent` frames on the same socket. Two consequences worth stating:
+
+- **Reconnect is a replay**, not a reload: the SPA keeps the last `seq` it saw and asks for
+  `session/events { from_seq }`. Nothing is lost if the tab slept.
+- **Several tabs are just several clients.** The broadcast work planned for M3 covers this; the web
+  layer must not add its own fan-out.
+
+Chat is deliberately a WebSocket rather than SSE: approvals and interrupts travel the other way.
+
+## Pages
+
+| Route | Contents | Why it is not in TUI or IM |
+|---|---|---|
+| `/` | Chat: transcript, streaming, inline approvals | Same session as everywhere |
+| `/settings` | Provider and key, default model, approval mode, compaction threshold, review model | Needs a form and secrets |
+| `/skills` | List, enable/disable, read the body | Read-only in chat, unmanageable there |
+| `/memory` | Notes by scope, curation history (before/after), restore archived | Curation must be auditable and reversible |
+| `/tasks` | Scheduled tasks, delivery target | Cron needs a target picker |
+
+Every page mutates through the same protocol calls the CLI uses. No page gets a private endpoint that
+the other clients cannot reach — otherwise behaviour drifts between surfaces.
+
+## Auth
+
+Cloudflare Access authenticates the human; it does not authenticate the request. All three of these,
+or the door is decorative:
+
+1. **Origin is tunnel-only.** No public port, no origin IP in DNS. `cloudflared` dials out.
+2. **The daemon verifies `Cf-Access-Jwt-Assertion`** against Cloudflare's JWKS: signature, `aud`,
+   `iss`, `exp`. Cache the keys; refetch on unknown `kid`. Reject requests without the header
+   unless `FEILIAN_WEB_INSECURE=1` **and** the peer is loopback (development only).
+3. **CSRF protection on mutations.** The settings page writes API keys; a cross-site form post must
+   not be able to do that. Same-origin check plus a per-session token on non-GET requests.
+
+Identity is displayed, not stored as an account: the daemon is single-user (D8), so the JWT's email
+is shown in the header and logged with each turn. No user table, no roles.
+
+## Secrets and the settings page
+
+Key input is **write-only**: the UI shows whether a key is present and its last four characters,
+never the value. Saving writes to the OS keychain via `feilian-config`, with the same fallback to
+`secrets.env` the CLI uses. Changing a key takes effect on the next turn; no daemon restart, because
+the provider client is rebuilt per turn.
+
+## Asset pipeline
+
+```
+web/            pnpm workspace (Vite + framework)
+web/dist/       build output, embedded by feilian-web via include_dir
+```
+
+- `just web-build` runs `pnpm --dir web build`; CI runs it before `cargo build`.
+- Development: `pnpm --dir web dev` proxies `/api` to a locally running daemon, so the edit loop does
+  not require rebuilding the Rust side.
+- The daemon fails to start if the embedded assets are missing, rather than serving a blank page.
+
+## Open decisions
+
+1. **SPA framework.** Vue is the pragmatic choice for a Chinese-audience product with a settings-heavy
+   UI; Svelte compiles smaller and has less ceremony. React is the default hire-for choice. Choose
+   before writing the first component, because it is expensive to revisit.
+2. **Whether the web app also embeds a file browser / diff viewer** for edits the agent makes. Useful,
+   but it is a second product; defer until the agent actually edits files from the web.
+3. **Mobile layout.** The web app will be opened on phones even though Feishu exists; decide whether
+   that is a supported layout or a "use Feishu" case.
+
+## Not in scope
+
+- Multi-user accounts, roles, sharing. Single user (D8).
+- A public API for third parties.
+- Offline mode: the SPA is useless without the daemon, and pretending otherwise is worse than a clear
+  error.

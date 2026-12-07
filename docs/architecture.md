@@ -297,6 +297,8 @@ commands rejected outright.
 
 ## 15. Clients
 
+Design for the web surface lives in [`docs/web.md`](web.md).
+
 Three doors, one conversation. The web app is the primary one: settings, skills, memory and
 scheduled tasks cannot be managed from a chat window, and most users will never open a terminal.
 
@@ -310,9 +312,10 @@ scheduled tasks cannot be managed from a chat window, and most users will never 
 | Memory | Notes, **curation history with before/after**, restore an archived note |
 | Scheduled tasks | List, create, choose a delivery target |
 
-Transport: an embedded HTTP server (`axum` or similar) serving server-rendered pages with a small
-amount of JavaScript; the chat stream is SSE. No frontend build step, and the assets are compiled
-into the binary, which keeps the single-file promise.
+Transport: an embedded HTTP server (axum) serving an **embedded SPA** — Vite output compiled into
+the binary with `include_dir`, so the single-file promise holds. The SPA speaks the existing
+`feilian-protocol` over one WebSocket: no second API to keep in sync, and reconnect is a replay
+rather than a reload.
 
 **Auth is Cloudflare Access**, and that only works if all three of these hold:
 

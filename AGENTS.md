@@ -8,12 +8,14 @@ Deeper material lives in `docs/`; this file is the short version that must stay 
 
 ## What this is
 
-Feilian Agent: a local AI agent for macOS and Linux, written in Rust, shipped as a single binary.
-`feilian serve` runs the daemon (the session authority); `feilian` is the thin client. Codex is a
-reference for policy vocabulary and tool-shape, not a dependency: the sandbox and the agent loop are
-ours (ADR 0001).
+Feilian Agent: an AI agent you reach from a phone IM, a web page, or a terminal, written in Rust,
+shipped as a single-binary daemon for macOS and Linux. `feilian serve` runs the daemon (the session
+authority); the TUI, the web app and the IM adapters are thin clients of it. The interaction model
+follows Claude Code; cross-session memory, scheduling and channel adapters follow hermes-agent.
+Codex is a reference for policy vocabulary and tool-shape, not a dependency (ADR 0001).
 
 - Architecture and decisions: `docs/architecture.md`
+- Web surface design (SPA, Cloudflare Access): `docs/web.md`
 - Research that drove those decisions: `docs/research/`
 - Toolchain rationale: `docs/toolchain.md`
 
