@@ -80,11 +80,11 @@ Single binary, macOS and Linux, published as a free-standing daemon that an IM c
 | `feilian-prompts` | File-based prompt templates, static/dynamic prefix boundary, variant and snapshot tests | yes |
 | `feilian-tools` | Tool registry and built-in tools | yes |
 | `feilian-skills` | `SKILL.md` parsing/discovery/indexing, agentskills.io compatible | M2 |
-| `feilian-memory` | `MEMORY.md` / `USER.md` read/write, threat scan, and injection | M2 |
-| `feilian-gateway` | Daemon: session authority, UDS RPC server, automated reviewer, subagent scheduling, cron, IM bus | M1+ |
-| `feilian-client` | Shared async UDS protocol client for CLI/TUI | M1 |
-| `feilian-im` | IM adapter trait and per-platform implementations | M4 |
-| `feilian-tui` | ratatui client | M1 |
+| `feilian-memory` | `MEMORY.md` / `USER.md` mirror sync, threat/secret scanner, character budgets | yes |
+| `feilian-gateway` | Daemon: session authority, UDS RPC + multi-client broadcast, reviewer, subagents, hooks | yes |
+| `feilian-client` | Shared async UDS protocol client (`subscribe`, `steer`, `redirect`, `compact`) | yes |
+| `feilian-im` | IM adapter trait and per-platform implementations (`docs/im-gateway.md`) | M4 |
+| `feilian-tui` | ratatui client (slash commands, session picker, live steer/interrupt) | yes |
 | `feilian-cli` | `feilian` binary entry (serve/tui/run/config) | yes |
 
 Dependency direction is one-way: `cli → gateway → core → {provider, tools, store, exec}`.
@@ -240,27 +240,24 @@ else waits for the next session.
 
 ## 11. Skills and memory
 
-- Skills: `SKILL.md` + YAML frontmatter, `skills/<category>/<name>/`, user dir `~/.feilian/skills/`,
-  agentskills.io compatible. v1 does load / list / view / manual create; auto-generation and
-  self-improvement come later.
-- Memory: persistent notes in two scopes (`user`: who they are, `memory`: what was learned about the
-  work), injected as a prompt section, ordered by key so the block stays byte-stable. **Scan writes
-  for prompt-injection patterns** — memory lands in the system prompt, which makes it a high-value
-  injection target.
-- **Curation is in** (D11): while idle, an auxiliary model reviews recent sessions and proposes
-  merges, rewrites and archives of existing notes. Two rules keep it honest, because hermes' version
-  is the part its users cannot predict:
-  1. **Every curation action is logged** as an event with the before/after note, so the transcript
-     answers "who changed what and when".
-  2. **Archive, never delete.** A note removed by curation must be recoverable; a bad edit is then a
-     nuisance instead of a loss.
+- Skills: `SKILL.md` + YAML frontmatter under `~/.feilian/skills/<name>/`, agentskills.io
+  compatible. `skills_list`, `skill_view`, and `skill_manage` cover discovery, progressive
+  disclosure (including `references/`, `scripts/`, `templates/`, `assets/`), and security-scanned
+  create/edit/patch/toggle/delete. Prompt index descriptions shrink-to-fit within 1% of the context
+  window before degrading gracefully to names only.
+- Memory: persistent notes in two scopes (`user`: who they are, `memory`: feedback/project/reference
+  learned across sessions), backed by SQLite, mirrored atomically (`0600`) to `MEMORY.md` /
+  `USER.md`, bounded by character/line limits (`2200` / `1375` chars, `200` lines), and screened at
+  write time for prompt injection, invisible unicode, shell pipes, and credential leaks.
+- **Curation is in** (D11): scheduled idle curation (M4+) reviews recent sessions and proposes merges
+  while logging every curation action and preserving recoverable history.
 
 ## 12. Subagents
 
-In-process `tokio::spawn`. Each subagent is a separate session (own context, own DB rows, own
-provider/model), with a restricted tool subset, depth limit 2, configurable concurrency. The parent
-receives only the summarized result, not the child's full trajectory — that is what keeps the turn
-"zero context cost".
+In-process `tokio::spawn` via `delegate_task` (`Explore`, `Plan`, `general-purpose`). Each subagent
+is a separate SQLite session (`parent_id` lineage, persisted depth limit `<= 2`), restricted toolset
+(`Explore` and `Plan` disallow writes/edits and enforce strict read-only shell classification),
+headless `DontAsk` permissions, parent interrupt propagation, and concise summary return.
 
 ## 13. Scheduled tasks
 
@@ -287,13 +284,15 @@ Platforms and transport (D5), in build order:
 |---|---|---|
 | **Feishu / Lark** | Official open platform, **outbound WebSocket** | First: no inbound port, no domain, no certificate — a VPS dials out. Approval arrives as a card with buttons |
 | **Telegram** | Bot API long polling | Second: proves the adapter trait carries a second platform without special cases |
-| DingTalk / WeCom / QQ | Stream mode / callback / Bot API | Deferred until the first two are boring to maintain |
+| DingTalk / WeCom / QQ | Stream mode / callback / Bot API v2 | Detailed design in [`docs/im-gateway.md`](im-gateway.md) |
 
-One rule for every adapter: **the daemon dials out, it never listens.** That keeps the deployment
-story to "a VPS with no inbound ports except the web chat".
+One rule for every adapter: **the daemon dials out, it never listens** (with an explicit
+loopback-only HTTPS bridge option when Enterprise WeCom requires webhooks). That keeps the
+default deployment story to "a VPS or home host with no inbound ports except the web chat".
 
 The unattended approval downgrade (§7.2) matters most on IM: no interactive approval, dangerous
-commands rejected outright.
+commands rejected outright. Full transport, streaming, pairing, and thread-binding specs live in
+[`docs/im-gateway.md`](im-gateway.md).
 
 ## 15. Clients
 

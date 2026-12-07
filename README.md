@@ -13,6 +13,7 @@ engineering conventions (ADR 0001).
 | [docs/architecture.md](docs/architecture.md) | Architecture draft, decisions, milestones, risks |
 | [docs/toolchain.md](docs/toolchain.md) | Toolchain conventions and where they differ from codex |
 | [docs/prompts.md](docs/prompts.md) | Prompt files, trust levels, snapshots, debug command |
+| [docs/im-gateway.md](docs/im-gateway.md) | IM gateway architecture: Telegram Bot and China platforms (Feishu, DingTalk, WeCom, QQ) |
 | [docs/research/hermes-agent.md](docs/research/hermes-agent.md) | hermes-agent architecture study |
 | [docs/research/codex.md](docs/research/codex.md) | codex reuse feasibility study |
 | [AGENTS.md](AGENTS.md) | Rules for agents and contributors working in this repo |
