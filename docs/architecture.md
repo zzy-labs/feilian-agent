@@ -1,6 +1,6 @@
 # Feilian Agent — Architecture (v0 draft)
 
-> Status: **active — M0–M4 complete, ready for M5**. Open items in §19.
+> Status: **active — M0–M5 complete, ready for M6**. Open items in §19.
 > Last updated: 2026-12-08
 
 ## 1. Positioning
@@ -83,7 +83,7 @@ Single binary, macOS and Linux, published as a free-standing daemon that an IM c
 | `feilian-memory` | `MEMORY.md` / `USER.md` mirror sync, threat/secret scanner, character budgets | yes |
 | `feilian-gateway` | Daemon: session authority, UDS RPC + multi-client broadcast, reviewer, subagents, hooks | yes |
 | `feilian-client` | Shared async UDS protocol client (`subscribe`, `steer`, `redirect`, `compact`) | yes |
-| `feilian-im` | IM adapter trait, router, pairing, and Feishu adapter (`docs/im-gateway.md`) | M4 ✅ / M5 |
+| `feilian-im` | IM adapter trait, router, pairing, Feishu and Telegram adapters (`docs/im-gateway.md`) | M4–M5 ✅ |
 | `feilian-web` | Loopback Axum + embedded Vite SPA host for the Web surface (`docs/web.md`) | M6 |
 | `feilian-tui` | ratatui client (slash commands, session picker, live steer/interrupt) | yes |
 | `feilian-cli` | `feilian` binary entry (serve/tui/run/config) | yes |
@@ -373,7 +373,7 @@ Order follows the product: the IM door is the reason the project exists.
 | **M0–M2** ✅ | Sandbox, store, provider, turn loop, tools, approval, prompts, TUI, `session_search`, memory notes, compaction | Done; verified on macOS and Linux |
 | **M3** ✅ | Subagents (`delegate_task`), multi-client broadcast, interruption triad, skills tools, sandboxed hooks | Two clients watch one session; a child agent returns a summary (done; verified on macOS and Linux) |
 | **M4** ✅ | **Feishu adapter over a long connection**: message → turn → tools → streamed reply → bounded-TTL card approval | A conversation in Feishu completes a task with a tool call, and a destructive command waits for a card tap (denies on timeout) (done; verified on macOS and Linux) |
-| **M5** | Telegram adapter (long polling, forum topics, inline keyboards, media staging) | The same `ImAdapter` trait carries a second platform without special cases |
+| **M5** ✅ | Telegram adapter (long polling, forum topics, inline keyboards, media staging) | The same `ImAdapter` trait carries a second platform without special cases (done; verified on macOS and Linux) |
 | **M6** | Web UI (`feilian-web` + Vite SPA) behind Pingclair + Cloudflare Access JWT + CSRF + management RPCs | A browser session joins a conversation the TUI started and mutates settings/skills/memory |
 | **M7** | cron scheduler + `cronjob` tool + IM/local delivery | A scheduled task runs unattended (`DontAsk`) and posts its result to IM |
 | **M8** | Memory depth: automatic idle curation, before/after audit log, archive-and-restore, user profile enrichment | Curation actions record before/after notes in SQLite; an archived note can be restored |

@@ -58,7 +58,11 @@ impl ImRouter {
                         .flatten()
                         .map(|cfg| cfg.interactive_cards)
                         .unwrap_or(true),
-                    PlatformId::Telegram => true,
+                    PlatformId::Telegram => feilian_config::resolve_telegram(&home)
+                        .ok()
+                        .flatten()
+                        .map(|cfg| cfg.interactive_keyboards)
+                        .unwrap_or(true),
                 };
                 (platform, interactive)
             })
@@ -72,7 +76,11 @@ impl ImRouter {
                         .flatten()
                         .map(|cfg| cfg.approval_timeout_secs)
                         .unwrap_or(120),
-                    PlatformId::Telegram => 120,
+                    PlatformId::Telegram => feilian_config::resolve_telegram(&home)
+                        .ok()
+                        .flatten()
+                        .map(|cfg| cfg.approval_timeout_secs)
+                        .unwrap_or(120),
                 };
                 (platform, secs)
             })
@@ -446,6 +454,7 @@ impl RouterInner {
 
         let mut approval_tasks = JoinSet::new();
         let mut acc_text = String::new();
+        let mut saw_turn_failed = false;
         let mut turn_result = None;
         let timeout_secs = self
             .approval_timeouts
@@ -466,6 +475,7 @@ impl RouterInner {
                     self.handle_turn_event(
                         ev,
                         &mut acc_text,
+                        &mut saw_turn_failed,
                         &mut *stream,
                         &adapter,
                         anchor,
@@ -483,6 +493,7 @@ impl RouterInner {
             self.handle_turn_event(
                 ev,
                 &mut acc_text,
+                &mut saw_turn_failed,
                 &mut *stream,
                 &adapter,
                 anchor,
@@ -506,7 +517,7 @@ impl RouterInner {
                 } else {
                     summary.text.as_str()
                 };
-                stream.finish(final_text, false, false).await?;
+                stream.finish(final_text, saw_turn_failed, false).await?;
             }
             Err(feilian_client::ClientError::Interrupted) => {
                 stream.finish(&acc_text, false, true).await?;
@@ -524,6 +535,7 @@ impl RouterInner {
         self: &Arc<Self>,
         event: ServerEvent,
         acc_text: &mut String,
+        saw_turn_failed: &mut bool,
         stream: &mut dyn crate::adapter::ReplyStream,
         adapter: &Arc<dyn ImAdapter>,
         anchor: &ReplyAnchor,
@@ -589,11 +601,14 @@ impl RouterInner {
                     });
                 }
             }
-            ServerEvent::TurnFailed { message } if !acc_text.contains(&message) => {
-                if !acc_text.is_empty() {
-                    acc_text.push_str("\n\n");
+            ServerEvent::TurnFailed { message } => {
+                *saw_turn_failed = true;
+                if !acc_text.contains(&message) {
+                    if !acc_text.is_empty() {
+                        acc_text.push_str("\n\n");
+                    }
+                    acc_text.push_str(&format!("❌ Error: {message}"));
                 }
-                acc_text.push_str(&format!("❌ Error: {message}"));
             }
             _ => {}
         }

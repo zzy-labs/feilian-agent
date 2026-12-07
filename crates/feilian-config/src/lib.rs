@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 pub mod im;
 pub mod secrets;
 
-pub use im::{FeishuConfig, ImSection, ResolvedFeishuConfig, resolve_feishu};
+pub use im::{
+    FeishuConfig, ImSection, ResolvedFeishuConfig, ResolvedTelegramConfig, TelegramConfig,
+    resolve_feishu, resolve_telegram,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {

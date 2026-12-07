@@ -394,6 +394,17 @@ impl RouterInner {
                         approved,
                     ) {
                         answer = answer.with_card(card);
+                    } else if let Some(pending_card) = entry.card {
+                        let settled_label = match (adapter.language(), approved) {
+                            ("zh", true) => format!("✅ 已允许 ({operator_name})"),
+                            ("zh", false) => format!("❌ 已拒绝 ({operator_name})"),
+                            (_, true) => format!("✅ Allowed by {operator_name}"),
+                            (_, false) => format!("❌ Denied by {operator_name}"),
+                        };
+                        let template = if approved { "green" } else { "red" };
+                        adapter
+                            .settle_approval_prompt(&pending_card, &settled_label, template)
+                            .await;
                     }
                     answer
                 }

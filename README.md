@@ -20,7 +20,7 @@ engineering conventions (ADR 0001).
 
 ## Status
 
-M0–M4 are complete (sandbox, store, providers, turn loop, tools, skills, memory, subagents, broadcast, and Feishu IM outbound WS + CardKit v1 streaming/approvals); ready for M5 (Telegram). Stack: Rust 2024 / tokio / rusqlite / ratatui.
+M0–M5 are complete (sandbox, store, providers, turn loop, tools, skills, memory, subagents, broadcast, Feishu IM outbound WS + CardKit v1, and Telegram IM long polling + reactions/topics/inline keyboards); ready for M6 (Web + Cloudflare Access). Stack: Rust 2024 / tokio / rusqlite / ratatui.
 
 ## Development
 

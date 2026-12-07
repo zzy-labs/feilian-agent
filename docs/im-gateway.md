@@ -19,13 +19,13 @@ Boundary position: **Layer 3** (already registered in `.github/scripts/verify_bo
 
 ```
 crates/feilian-im/src/
-  lib.rs              Feishu gateway runner, adapter wiring
+  lib.rs              IM gateway runner, adapter wiring (Feishu & Telegram)
   adapter.rs          ImAdapter trait, InboundEvent, ReplyAnchor, ReplyStream
   chunking.rs         Markdown code-fence-aware splitter and safe fence formatter
   pairing.rs          8-char unambiguous DM pairing store + brute-force lockout
   router/
-    mod.rs            Daemon RPC routing, session binding, turn streaming, Typing hooks
-    actions.rs        Slash commands (/new, /compact, /sessions, /mode, /stop, /redirect), interactive card callbacks
+    mod.rs            Daemon RPC routing, session binding, turn streaming, reaction/typing hooks
+    actions.rs        Slash commands (/new, /compact, /sessions, /mode, /stop, /redirect), interactive prompt callbacks
   feishu/
     mod.rs            Outbound protobuf WebSocket loop & ImAdapter implementation
     inbound.rs        Mention stripping, post/text parsing, thread/user scope, card trigger parsing
@@ -35,7 +35,12 @@ crates/feilian-im/src/
     card_budget.rs    Schema 2.0 sanitizer, 28 KB budget, 5-table degradation, emoticon normalization
     card_builder.rs   CardKit v1 & Card JSON 2.0 builders + standard_icon headers
     stream.rs         CardKit v1 typewriter streamer, collapsible tool panel, Typing/CrossMark reactions, fallbacks
-  telegram.rs         [M5] Telegram Bot API long polling, forum topics, inline keyboards
+  telegram/
+    mod.rs            Bot API getUpdates polling loop, cursor recovery & ImAdapter implementation
+    client.rs         Async Bot API REST client, HTML fallback, 429 retry-after & <= 20 MB media download
+    inbound.rs        UTF-16 @mention / /cmd@bot parsing, forum/DM topic scoping & compact callback tokens
+    markdown.rs       CommonMark -> Telegram HTML converter, entity-parse plain fallback & 4,096 UTF-16 chunker
+    stream.rs         Immediate 👀 reaction + 😱 failure swap, typing keepalive & throttled HTML preview edits
   dingtalk.rs         [Deferred post-M5] DingTalk Stream mode WS + sessionWebhook / AI Card
   qq.rs               [Deferred post-M5] QQ Bot API v2 WS Gateway + Heartbeat/Resume
   wecom.rs            [Deferred post-M5] Enterprise WeCom AES callback + active reply
@@ -105,15 +110,15 @@ IM channels expose an AI with shell/file tools (`sandboxed`, `DontAsk`). By defa
 
 ## 3. Platform Specifications
 
-### 3.1 Telegram (`telegram.rs`)
+### 3.1 Telegram (`telegram/`) — M5 ✅ Implemented
 
-- **Transport**: Bot API `POST /bot<token>/getUpdates` (`timeout = 30`, `allowed_updates = ["message", "callback_query"]`), persisting `last_update_id + 1` to survive daemon restarts without replaying old prompts.
-- **Forum topics & threads**: Private chats bind `(telegram, bot_id, chat_id, "")`; Forum supergroups bind `(telegram, bot_id, chat_id, message_thread_id.to_string())`, giving each Telegram topic its own persistent Feilian session.
-- **Media & voice**: Download incoming `photo` (largest resolution), `document`, or `voice` via `getFile` (enforcing Telegram's 20 MB download cap) into `<FEILIAN_HOME>/im-staging/<session_id>/` and pass path metadata in the prompt. Outbound local files can be returned via `sendDocument` / `sendPhoto`.
+- **Transport**: Bot API `POST /bot<token>/getUpdates` (`timeout = 30`, `allowed_updates = ["message", "callback_query"]`), persisting `last_update_id + 1` in SQLite (`im_cursors`) via daemon RPC to survive restarts without replaying old prompts.
+- **Immediate Reactions & Streaming**: Attaches configurable `processing_reaction` (default `"👀"`) via `setMessageReaction` and fires `sendChatAction("typing")` (+ 4s keepalive while active) immediately upon receiving an authorized message; clears reaction (`[]`) on finish and swaps to `"😱"` on turn failure. Formats replies via CommonMark -> Telegram HTML (`4,096` UTF-16 code-unit chunking) with automatic plain-text fallback and throttled inline preview edits.
+- **Forum topics & threads**: Private chats bind `(telegram, bot_id, chat_id, "")`; Forum supergroups and DM topics bind `(telegram, bot_id, chat_id, message_thread_id.to_string())`, isolating sessions per topic with optional `allowed_topics` filtering (`"1"` for General) and UTF-16 entity `@mention` / `/cmd@bot` gating.
+- **Media & voice**: Downloads incoming `photo` (largest resolution), `document`, `voice`, `audio`, `video`, or `sticker` via `getFile` (enforcing Telegram's 20 MB cap) into `<FEILIAN_HOME>/im-staging/<chat_id>/` and injects staging metadata into the prompt.
 - **Inline keyboards**:
-  - `/sessions`: paginated 5-item inline keyboard showing recent sessions; pressing a callback button updates `im_bindings` and replies with `answerCallbackQuery`.
-  - Active turn footer: `[Stop]` button mapped to `TurnInterrupt`.
-- **Rate limits**: Parse Telegram `parameters.retry_after` on HTTP `429` and back off per-chat without dropping queued final messages.
+  - Destructive tool approvals, `/sessions` picker, `/mode` selector, and active turn `[⏹️ Stop]` footer mapped to compact `< 64B` `callback_data` tokens (`ea:<id>:<0|1>`, `st:<tok>`, `ss:<tok>`, `sm:<mode>:<tok>`); settled approvals clear inline buttons cleanly.
+- **Rate limits**: Parses Telegram `parameters.retry_after` (capped at 15s) on HTTP `429` without exposing the bot token in errors or logs.
 
 ### 3.2 Feishu / Lark (`feishu/`) — M4 ✅ Implemented
 
@@ -192,5 +197,5 @@ app_secret_env = "FEILIAN_QQ_APP_SECRET"
 ## 5. Rollout Order (`D5` & `docs/architecture.md §17`)
 
 1. **M4 — Feishu / Lark first ✅**: `crates/feilian-im` core (`adapter.rs`, `chunking.rs`, `pairing.rs`, `router/`), `003_im_bindings.sql` + daemon IM RPCs, **Feishu / Lark** outbound WS adapter (`feishu/`), CardKit v1 streaming + Schema 2.0 cards with bounded-TTL `[Approve]` / `[Deny]` card taps, `Typing`/`CrossMark` reactions, CLI `feilian im ...`, and `skills/feishu-cli/SKILL.md`.
-2. **M5 — Telegram second**: **Telegram** Bot API `getUpdates` long polling, `last_update_id` persistence, forum topic (`message_thread_id`) session binding, media staging, and inline keyboards over the same `ImAdapter` trait.
+2. **M5 — Telegram second ✅**: **Telegram** Bot API `getUpdates` long polling, `im_cursors` persistence, immediate `"👀"` reaction + `"😱"` error feedback + typing keepalive, HTML + UTF-16 chunking, forum/DM topic session isolation, `<= 20 MB` media staging, and `< 64B` inline keyboards over the same `ImAdapter` trait (`telegram/` + `feilian im setup telegram`).
 3. **Post-M5 Deferred (`D5`)**: **DingTalk** Stream adapter, **QQ Bot v2** WebSocket adapter, and optional **WeCom** loopback HTTPS callback adapter (documented exception behind tunnel/reverse proxy to `docs/architecture.md §14` outbound-only default).
