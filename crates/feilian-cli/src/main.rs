@@ -71,6 +71,10 @@ fn main() -> ExitCode {
     }
 }
 
+async fn daemon_reachable(socket: &std::path::Path) -> bool {
+    tokio::net::UnixStream::connect(socket).await.is_ok()
+}
+
 async fn serve() -> Result<(), Box<dyn Error>> {
     let home = feilian_home();
     std::fs::create_dir_all(&home)?;
@@ -102,6 +106,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
 }
 
 async fn run_once(prompt: &str) -> Result<(), Box<dyn Error>> {
+    ensure_daemon().await?;
     let mut client = Client::connect_default().await?;
     let session = client
         .create_session(
@@ -141,6 +146,7 @@ async fn run_once(prompt: &str) -> Result<(), Box<dyn Error>> {
 }
 
 async fn list_sessions() -> Result<(), Box<dyn Error>> {
+    ensure_daemon().await?;
     let mut client = Client::connect_default().await?;
     let sessions = client.list_sessions().await?;
 
@@ -183,9 +189,15 @@ fn dump_prompt(variant: feilian_prompts::Variant) {
 /// that a daemon exists, let alone to start one in another terminal.
 async fn ensure_daemon() -> Result<(), Box<dyn Error>> {
     let socket = feilian_home().join("feilian.sock");
-    if socket.exists() {
+
+    // Reachability, not existence: a daemon killed without cleaning up leaves the
+    // socket file behind, and connecting to it fails with "Connection refused".
+    if daemon_reachable(&socket).await {
         return Ok(());
     }
+    // A stale socket would also make the new daemon's bind fail on some systems;
+    // `serve` removes it too, but doing it here keeps the failure local.
+    let _ = std::fs::remove_file(&socket);
 
     // Spawning our own daemon is not a tool execution: it must not be sandboxed,
     // and it inherits this process's environment (which is where the API key is).
@@ -208,9 +220,10 @@ async fn ensure_daemon() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    // Wait for the socket to appear rather than guessing a sleep duration.
-    for _ in 0..50 {
-        if socket.exists() {
+    // Wait until the daemon actually accepts a connection, rather than guessing a
+    // sleep duration or trusting that the path exists.
+    for _ in 0..100 {
+        if daemon_reachable(&socket).await {
             return Ok(());
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
