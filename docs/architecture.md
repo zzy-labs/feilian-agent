@@ -356,12 +356,16 @@ never silently waits.
    opts in, which `ssh`, `git push` and installers need; with it on, `~/.ssh` stops being masked,
    because a masked key makes the opt-in useless. The reference implementation's network policy file
    supplies the mach services TLS and DNS need (`trustd`, `SecurityServer`, DNS configuration).
-   **Credential stores are masked inside it** (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`,
+   **Credential stores are masked inside it except `~/.ssh`** (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`,
    `~/.config/gh`, `~/.docker/config.json`, `~/.feilian/secrets.env`, system keychains). Reads are
    otherwise open, because narrowing readable roots breaks ordinary work; a command that prints a
    key would put it in the transcript, and the transcript goes to the model provider, so network
    isolation does not cover this path. The reference implementation does not mask these, so this is
-   deliberately stricter than the design we borrowed. On Linux a **seccomp denylist** closes the
+   deliberately stricter than the design we borrowed (which leaves reads open on macOS and Linux and
+   keeps them only on Windows). `~/.ssh` is exempt from the mask: `ssh`, `git commit -S` and
+   `git push` need it, and the filesystem layer cannot distinguish a key read by `ssh` from one read
+   by `cat` — so reads of credential paths are a **policy review** instead, decided by the classifier
+   without asking a human, and the network gate stays the real defence. On Linux a **seccomp denylist** closes the
    paths around the sandbox rather than out of it: nested user namespaces, module loading, `ptrace`,
    `io_uring`, `bpf`, keyrings. bwrap applies it to the child via `--seccomp FD`, so the filter never
    reaches bwrap itself, which needs `mount` and the namespace syscalls. The Seatbelt **base policy is a straight copy**

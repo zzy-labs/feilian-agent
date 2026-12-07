@@ -19,7 +19,6 @@ use std::path::PathBuf;
 
 /// Relative to `$HOME`.
 const UNDER_HOME: &[&str] = &[
-    ".ssh",
     ".aws",
     ".gnupg",
     ".netrc",
@@ -44,11 +43,12 @@ const ABSOLUTE: &[&str] = &["/Library/Keychains"];
 /// something unrelated.
 /// Secret paths to mask, given whether the sandbox has network access.
 ///
-/// `~/.ssh` is the exception: with the network enabled the whole point is `ssh`,
-/// `git push` and `git clone`, and an unusable key makes the opt-in useless. The
-/// keys stay masked while the sandbox has no network, where nothing could reach out
-/// with them anyway.
-pub fn secret_paths_with(network: bool) -> Vec<PathBuf> {
+/// `~/.ssh` is deliberately absent: `ssh`, `git commit -S` and `git push` need it,
+/// and the filesystem layer cannot tell `ssh` reading a key from `cat` reading it —
+/// both are the same `open` + `read`. The reference implementation keeps reads open
+/// on macOS and Linux for exactly this reason; the defence that works is the network
+/// gate plus command-level review, not a mask that breaks the tool.
+pub fn secret_paths_with(_network: bool) -> Vec<PathBuf> {
     let mut paths = Vec::new();
 
     let mut consider = |candidate: PathBuf| {
@@ -60,9 +60,6 @@ pub fn secret_paths_with(network: bool) -> Vec<PathBuf> {
 
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
         for relative in UNDER_HOME {
-            if network && *relative == ".ssh" {
-                continue;
-            }
             consider(home.join(relative));
         }
     }

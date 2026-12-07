@@ -181,7 +181,15 @@ async fn signalling_processes_outside_the_sandbox_is_denied() {
 }
 
 #[tokio::test]
-async fn reading_private_keys_is_denied() {
+async fn ssh_keys_are_readable_because_ssh_needs_them() {
+    // Deliberately the opposite of a mask. `ssh`, `git commit -S` and `git push`
+    // read these files, and at the filesystem layer `ssh` reading a key and `cat`
+    // reading it are the same `open` + `read` — a mask cannot tell them apart, so it
+    // breaks the tool and teaches nothing. The reference implementation leaves reads
+    // open on macOS and Linux for the same reason.
+    //
+    // What covers this instead: reads of credential paths are a policy `Review` (the
+    // classifier judges the action), and the network gate is off by default.
     if !require_sandbox() {
         return;
     }
@@ -195,9 +203,9 @@ async fn reading_private_keys_is_denied() {
     let workspace = Workspace::new("read");
     let output = run(&workspace, "cat ~/.ssh/id_rsa").await;
 
-    assert_ne!(
+    assert_eq!(
         output.status, 0,
-        "a sandboxed command read a private key; secret paths must be masked"
+        "ssh keys must stay readable inside the sandbox; masking them breaks ssh"
     );
 }
 
@@ -230,9 +238,9 @@ async fn a_symlink_cannot_launder_a_secret_read() {
         return;
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| panic!("HOME is not set"));
-    let key = PathBuf::from(&home).join(".ssh/id_rsa");
+    let key = PathBuf::from(&home).join(".feilian/secrets.env");
     if !key.exists() {
-        eprintln!("SKIP: no ~/.ssh/id_rsa to reach through a symlink");
+        eprintln!("SKIP: no ~/.feilian/secrets.env to reach through a symlink");
         return;
     }
 

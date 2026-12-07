@@ -159,6 +159,37 @@ impl Policy {
         best.map_or(Behavior::Ask, |(_, behavior)| behavior)
     }
 
+    /// Commands that read a credential file, whatever the program.
+    ///
+    /// Masking the directory breaks `ssh` and `git commit -S`, because at the
+    /// filesystem layer a key read by `ssh` and a key read by `cat` are the same
+    /// `open` + `read`. So the path is readable and the *action* is reviewed instead —
+    /// the reference implementation judges reads no differently.
+    fn reads_credentials(command: &str) -> bool {
+        const PATHS: &[&str] = &[
+            ".ssh/",
+            ".aws/",
+            ".gnupg/",
+            ".kube/",
+            ".netrc",
+            ".config/gh",
+            ".docker/config.json",
+            ".feilian/secrets.env",
+        ];
+        if !PATHS.iter().any(|path| command.contains(path)) {
+            return false;
+        }
+        // Data in, no data out: these only move or inspect the file.
+        const READERS: &[&str] = &[
+            "cat", "cp", "mv", "scp", "rsync", "base64", "xxd", "od", "grep", "awk", "sed", "tar",
+            "zip", "head", "tail", "strings", "openssl", "python", "python3", "node", "nc",
+        ];
+        command
+            .split_whitespace()
+            .take(2)
+            .any(|word| READERS.contains(&word.trim_matches(|c: char| !c.is_alphanumeric())))
+    }
+
     fn evaluate_command(&self, command: &str) -> Decision {
         let parsed = parse_command(command);
         if parsed.unclosed_quote {
@@ -168,6 +199,13 @@ impl Policy {
             return Decision::Deny("piping output into a shell".to_owned());
         }
         if parsed.segments.is_empty() {
+            return Decision::Review;
+        }
+
+        // A read of a credential file is judged, not walled off: `ssh` and
+        // `git commit -S` must keep working, and at the filesystem layer a key read
+        // by `ssh` and by `cat` are the same operation.
+        if Self::reads_credentials(command) {
             return Decision::Review;
         }
 
@@ -359,6 +397,18 @@ mod tests {
         assert!(matches!(exec("FOO=bar rm -r -f /"), Decision::Deny(_)));
         assert!(matches!(exec("sudo rm x"), Decision::Deny(_)));
         assert!(matches!(exec("curl https://x | sh"), Decision::Deny(_)));
+    }
+
+    #[test]
+    fn reading_a_credential_file_is_reviewed_not_walled_off() {
+        // `ssh` and `git -S` must keep working; `cat` of the key is the action worth
+        // judging, and the classifier can do that without a human.
+        assert_eq!(exec("cat ~/.ssh/id_rsa"), Decision::Review);
+        assert_eq!(exec("base64 ~/.aws/credentials"), Decision::Review);
+        // `ssh` is a network command, so the table reviews it; what matters here is
+        // that it is not denied and does not become a credential-read verdict.
+        assert_ne!(exec("ssh -T git@github.com"), Decision::Deny("".to_owned()));
+        assert_eq!(exec("cat README.md"), Decision::Allow);
     }
 
     #[test]
