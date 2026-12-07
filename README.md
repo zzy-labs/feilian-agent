@@ -1,22 +1,32 @@
 # feilian-agent
 
-飞廉 Agent —— 面向 macOS / Linux 的本地 AI 智能体，Rust 实现。
+Feilian Agent — a local AI agent for macOS and Linux, written in Rust.
 
-设计上参照 [hermes-agent](https://github.com/NousResearch/hermes-agent) 的功能与进程模型，
-代码执行与沙箱复用 [codex](https://github.com/openai/codex) 的底座 crate。
+Design follows [hermes-agent](https://github.com/NousResearch/hermes-agent) for features and
+process model; code execution and sandboxing reuse foundation crates from
+[codex](https://github.com/openai/codex).
 
-## 文档
+## Documentation
 
-| 文档 | 内容 |
+| Document | Contents |
 |---|---|
-| [docs/architecture.md](docs/architecture.md) | 架构设计草案、决策记录、里程碑、风险 |
-| [docs/research/hermes-agent.md](docs/research/hermes-agent.md) | hermes-agent 架构研究（功能参照系） |
-| [docs/research/codex.md](docs/research/codex.md) | codex 复用可行性研究（底座选型依据） |
+| [docs/architecture.md](docs/architecture.md) | Architecture draft, decisions, milestones, risks |
+| [docs/toolchain.md](docs/toolchain.md) | Toolchain conventions and where they differ from codex |
+| [docs/research/hermes-agent.md](docs/research/hermes-agent.md) | hermes-agent architecture study |
+| [docs/research/codex.md](docs/research/codex.md) | codex reuse feasibility study |
+| [AGENTS.md](AGENTS.md) | Rules for agents and contributors working in this repo |
 
-## 当前状态
+## Status
 
-架构设计阶段（M0 未开工）。技术栈：Rust 2024 / tokio / rusqlite / ratatui。
+Architecture stage; M0 has not started. Stack: Rust 2024 / tokio / rusqlite / ratatui.
 
-## 开发
+## Development
 
-待补充。
+```bash
+just ci      # fmt-check + clippy + test
+just build   # debug build
+```
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).

@@ -1,0 +1,6 @@
+edition = "2024"
+
+# Deliberately NOT enabling codex's `imports_granularity = "Item"`: it is still a
+# nightly-only unstable option. On stable rustfmt it is silently ignored and only
+# prints a warning, which would make `just fmt` behave differently from CI.
+# If we ever need it, add a dedicated nightly fmt path instead.

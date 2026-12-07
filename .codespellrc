@@ -1,0 +1,4 @@
+[codespell]
+# Cargo.lock and target/ are generated; vocabulary from crate names is not prose.
+skip = ./.git,./target,./Cargo.lock
+ignore-words = .codespellignore

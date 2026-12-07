@@ -1,0 +1,28 @@
+name: repo-checks
+
+on:
+  workflow_call:
+
+jobs:
+  repo-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8 # 1.99.1
+
+      # Structural invariants that cargo/clippy cannot express. Checks live in
+      # scripts so `just repo-checks` gives the same answer locally.
+      - name: Verify crate dependency direction
+        run: python3 .github/scripts/verify_boundaries.py
+
+      # A workflow that fails to parse is only discovered when it runs, which is
+      # too late on the default branch. actionlint is the right tool for this;
+      # until we add it, manifests carry the structural checks we can verify.
+      - name: Verify crate manifests inherit workspace settings
+        run: python3 .github/scripts/verify_manifests.py
+
+      - uses: ./.github/actions/check-clean-worktree

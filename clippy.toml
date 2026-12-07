@@ -1,0 +1,21 @@
+# Mirrors codex's clippy.toml: unwrap/expect are allowed in tests, banned in
+# production paths (see workspace lints in Cargo.toml).
+allow-expect-in-tests = true
+allow-unwrap-in-tests = true
+
+# Holding a tokio lock guard across an await is a common deadlock/perf bug.
+await-holding-invalid-types = [
+    "tokio::sync::MutexGuard",
+    "tokio::sync::RwLockReadGuard",
+    "tokio::sync::RwLockWriteGuard",
+]
+
+# Error types are intentionally rich; relax result_large_err (same as codex).
+large-error-threshold = 256
+
+disallowed-methods = [
+    # All SQLite access must go through feilian-store so migrations and PRAGMAs
+    # are applied consistently.
+    { path = "rusqlite::Connection::open", reason = "Open databases through feilian-store's Store." },
+    { path = "rusqlite::Connection::open_in_memory", reason = "Open databases through feilian-store's Store." },
+]

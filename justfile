@@ -1,0 +1,75 @@
+# Daily driver commands. Install `just` via `brew install just` or `cargo install just`.
+# Recipe names (fmt / clippy / test / ci) intentionally match codex's justfile.
+
+set working-directory := "."
+
+# Deep recursive parsing (JSON / patch) needs a bigger stack; codex uses the same 8 MiB.
+rust_min_stack := "8388608"
+export RUST_MIN_STACK := rust_min_stack
+
+# List recipes
+help:
+    @just --list
+
+# Install dev tooling (once)
+install-tools:
+    cargo install --locked cargo-nextest cargo-deny
+
+# Format
+fmt:
+    cargo fmt --all
+
+# Check formatting without modifying files (CI)
+fmt-check:
+    cargo fmt --all -- --check
+
+# Type-check everything including tests and examples
+check:
+    cargo check --workspace --all-targets
+
+# Lint; any warning is an error
+clippy *args:
+    cargo clippy --workspace --all-targets -- -D warnings {args}
+
+# Auto-fix applicable lints
+fix *args:
+    cargo clippy --fix --allow-dirty --workspace --all-targets {args}
+
+# Tests (nextest preferred)
+test *args:
+    cargo nextest run --no-fail-fast {args}
+
+# Fallback when nextest is not installed
+test-cargo *args:
+    cargo test --workspace {args}
+
+# License and advisory checks
+deny:
+    cargo deny check
+
+# Structural checks that cargo/clippy cannot express (same script CI runs)
+repo-checks:
+    python3 .github/scripts/verify_boundaries.py
+
+# Pre-commit gate: format + lint + structural + test
+ci: fmt-check clippy repo-checks test
+
+# Debug build
+build:
+    cargo build --workspace
+
+# Release build
+build-release:
+    cargo build --workspace --release
+
+# Run the CLI
+run *args:
+    cargo run -- {args}
+
+# Start the daemon
+serve *args:
+    cargo run -- serve {args}
+
+# Build and open docs
+doc:
+    cargo doc --workspace --no-deps --open

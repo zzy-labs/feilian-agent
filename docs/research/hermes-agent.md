@@ -1,120 +1,149 @@
-# Hermes Agent 架构研究
+# Hermes Agent — Architecture Study
 
-> 对象：`NousResearch/hermes-agent`（Python，13,456 个 `.py`、约 319 万行）
-> 用途：飞廉 Agent 的功能参照系。本文只记录**影响我们设计**的部分。
+> Subject: `NousResearch/hermes-agent` (Python; 13,456 `.py` files, ~3.19M lines)
+> Purpose: feature reference for Feilian. Only what **shapes our design** is recorded here.
 
-## 1. 两条设计铁律
+## 1. Two design laws
 
-来自仓库 `AGENTS.md`，比任何模块划分都重要：
+From the repo's `AGENTS.md`; more important than any module boundary:
 
-1. **每会话 prompt 缓存神圣不可破坏。** 中途改历史、换工具集、重载记忆或重建 system prompt 都会打断缓存前缀，成倍放大成本。唯一例外是上下文压缩。
-2. **核心是窄腰，能力在边缘。** 每个模型工具都会出现在每次 API 请求里，所以新增**核心**工具的门槛极高；新能力应作为「CLI 命令 + skill」「服务门控工具」或「插件」出现。
+1. **Per-conversation prompt caching is sacred.** Mutating history, swapping toolsets, reloading
+   memories, or rebuilding the system prompt mid-conversation breaks the cached prefix and
+   multiplies cost. The only exception is context compaction.
+2. **The core is a narrow waist; capability lives at the edges.** Every model tool rides along in
+   every API call, so the bar for a new *core* tool is very high. New capability should arrive as a
+   CLI command + skill, a service-gated tool, or a plugin.
 
-## 2. 进程模型（对我们最关键的一点）
+## 2. Process model (the most important lesson for us)
 
-- `gateway` 是**唯一 canonical session 写者**，AIAgent 以线程形式跑在 gateway 进程内（`gateway/run_background.py`）。
-- CLI、TUI、Electron 桌面、Web、ACP 编辑器、cron、22 个 IM 平台**全是客户端**，经 `/api/ws` 向 gateway 投递 `session.create` / `session.prompt`。
-- 一个 gateway 进程可服务多 profile（`gateway.multiplex_profiles`），所有跨轮次代码必须显式绑定 scope。
-- 契约由 Python 类型生成 TS（`apps/shared/src/gateway-contract.generated.ts`）——类型化 wire 是他们后期才补的教训。
+- `gateway` is the **only canonical session writer**; AIAgent runs as a thread inside the gateway
+  process (`gateway/run_background.py`).
+- CLI, TUI, Electron desktop, web, ACP editors, cron, and 22 IM platforms are **all clients**,
+  posting `session.create` / `session.prompt` over `/api/ws`.
+- One gateway process can serve multiple profiles (`gateway.multiplex_profiles`); all cross-turn
+  code must bind scope explicitly.
+- Contracts are generated from Python types into TS
+  (`apps/shared/src/gateway-contract.generated.ts`) — typed wire was retrofitted, not designed in.
 
-**对我们的启示**：选「daemon + 瘦客户端」是对的，但契约必须**从一开始**就是单一事实源（我们走 Rust → `ts-rs`/JSON Schema 导出）。
+**Takeaway**: "daemon + thin clients" is right, but the contract must be a single source of truth
+from day one (for us: Rust → `ts-rs` / JSON Schema export).
 
-## 3. 一轮对话的执行链
+## 3. One turn
 
 ```
-用户输入
+user input
  → process_input
- → turn_preflight（压缩闸门：超阈值先压缩）
+ → turn_preflight (compaction gate: compact before exceeding budget)
  → turn_request_assembly → turn_api_request
- → turn_api_call（可中断流式）
+ → turn_api_call (interruptible streaming)
  → turn_response_intake / check
- → turn_tool_round::run_tool_round（并发批次工具执行）
+ → turn_tool_round::run_tool_round (batched, concurrent tool execution)
  → turn_final_response / finalizer
 ```
 
-同步阻塞循环，`max_iterations=500`，消息一律 OpenAI 格式。
+Synchronous blocking loop, `max_iterations=500`, messages always in OpenAI format.
 
-**中断语义三档（值得抄）**：
+**Interruption semantics worth copying**:
 
-| 操作 | 语义 | 行为 |
+| Operation | Semantics | Behavior |
 |---|---|---|
-| `interrupt` | 硬停 | 置位标志 → 取消当前 HTTP → 广播子代理 |
-| `steer` | 不打断 | 工具批结束后作为独立 user 行注入 |
-| `redirect` | 只取消请求 | 落成 `assistant(占位) → user(修正)`，保持角色交替与缓存前缀稳定 |
+| `interrupt` | Hard stop | Set flag → cancel in-flight HTTP → broadcast to subagents |
+| `steer` | No interruption | Inject as a separate user row after the tool batch |
+| `redirect` | Cancel request only | Record `assistant(placeholder) → user(correction)`; keeps role alternation and prefix stability |
 
-## 4. 工具系统
+## 4. Tool system
 
-- 注册：每个 `tools/*.py` 导入时 `registry.register(name, toolset, schema, handler, check_fn, requires_env)`；靠模块清单发现（38 个模块），**导入即副作用**。
-- Schema：`tools/schemas.py::get_tool_definitions` 产出 OpenAI function schema，LRU 缓存键含 toolset 指纹与 `check_fn` TTL。
-- 渐进披露：`tools/deferral.py` 把 MCP/插件工具折叠成 `tool_search`/`tool_describe`/`tool_call` 三桥，BM25 目录检索。
-- 兼容：**MCP 兼容**（stdio/SSE/HTTP + OAuth + 惰性连接）、**agentskills.io 兼容**。
-- 约 28 个 toolset / 189 个工具文件：terminal、file、browser(CDP)、web、vision、code_exec、memory、skills、delegation、cron、kanban、computer_use、媒体生成、messaging。
+- Registration: each `tools/*.py` calls `registry.register(...)` at import time; discovery via a
+  module list (38 modules) — **import side effects as the registry**.
+- Schema: `tools/schemas.py::get_tool_definitions` emits OpenAI function schemas; LRU cache keyed
+  by toolset fingerprint and `check_fn` TTL.
+- Progressive disclosure: `tools/deferral.py` collapses MCP/plugin tools into
+  `tool_search` / `tool_describe` / `tool_call` with a BM25 catalog.
+- Compatibility: **MCP** (stdio/SSE/HTTP + OAuth + lazy connect) and **agentskills.io**.
+- ~28 toolsets / 189 tool files: terminal, file, browser (CDP), web, vision, code_exec, memory,
+  skills, delegation, cron, kanban, computer_use, media generation, messaging.
 
-**启示**：`check_fn` 门控（工具是否可用取决于可达性/开关）和渐进披露都值得保留；但「导入即自注册」不适合 Rust，改为编译期清单。189 个工具是**反面教材**——我们 v1 控制在 15 个以内。
+**Takeaway**: `check_fn` gating (is the tool reachable?) and progressive disclosure are worth
+keeping; "import registers itself" does not map to Rust — use an explicit compile-time table.
+189 tools is the **anti-pattern**: cap v1 at 15.
 
-## 5. 模型接入
+## 5. Model access
 
-- `ProviderProfile`（dataclass）是唯一 provider 声明点，实体在 `plugins/model-providers/<name>/`。
-- 统一三种 `api_mode`：`chat_completions` / `codex_responses` / `anthropic_messages`，各 wire 在 `agent/transports/`，全部收敛为 OpenAI 消息格式。
-- 解析链：`(provider, model)` → `(api_mode, api_key, base_url)`。
-- 压缩：`ContextCompressor`，默认阈值 50%，顺序为「先剪旧 tool 结果（不调 LLM）→ 选边界 → 辅助模型生成结构化摘要」。
+- `ProviderProfile` (dataclass) is the single declaration point; concrete providers live in
+  `plugins/model-providers/<name>/`.
+- Three `api_mode`s: `chat_completions` / `codex_responses` / `anthropic_messages`; wires live in
+  `agent/transports/` and all normalize to OpenAI message format.
+- Resolution: `(provider, model)` → `(api_mode, api_key, base_url)`.
+- Compaction: `ContextCompressor`, 50% default threshold; order is "prune old tool results (no LLM)
+  → pick boundary → auxiliary model writes a structured summary".
 
-## 6. 执行环境抽象
+## 6. Execution environment abstraction
 
 ```python
 class BaseEnvironment(ABC):
-    def _run_bash(self): ...    # 子类只实现这个
+    def _run_bash(self): ...    # subclasses implement only this
     def cleanup(self): ...
-    def execute(self): ...      # 基类统一处理 cwd 跟踪/超时/中断/输出截流
+    def execute(self): ...      # base class owns cwd tracking/timeout/interrupt/truncation
 ```
 
-六后端表驱动：local / docker / ssh / modal / daytona / vercel_sandbox，`_check_requirements` 做探测降级。
+Six backends, table-driven: local / docker / ssh / modal / daytona / vercel_sandbox, with
+`_check_requirements` probing and fallback.
 
-**启示**：「基类统一生命周期 + 子类只实现执行原语」这个二分法是最干净的可移植边界。
+**Takeaway**: "base class owns lifecycle, subclass owns the one execution primitive" is the
+cleanest portable boundary.
 
-## 7. 记忆与技能
+## 7. Memory and skills
 
-| | 形态 | 位置 |
+| | Form | Location |
 |---|---|---|
-| 记忆 | `MEMORY.md` + `USER.md` 纯文件，条目分隔符 `\n§\n`，有字符预算，注入 system prompt | `get_memory_dir()` |
-| 技能 | `SKILL.md` + YAML frontmatter（`name`/`description`≤60/`version`/`platforms`/`metadata.hermes.*`），可带 `scripts/ references/ templates/` | `skills/<category>/<name>/`、`~/.hermes/skills/` |
-| 技能自改进 | `agent/curator.py` 空闲触发，用辅助模型 fork 子代理做 pin/archive/consolidate/patch，**只归档不删除** | `.curator_state` |
+| Memory | `MEMORY.md` + `USER.md` plain files, entry separator `\n§\n`, character budget, injected into system prompt | `get_memory_dir()` |
+| Skills | `SKILL.md` + YAML frontmatter (`name`/`description<=60`/`version`/`platforms`/`metadata.hermes.*`), optional `scripts/ references/ templates/` | `skills/<category>/<name>/`, `~/.hermes/skills/` |
+| Skill self-improvement | `agent/curator.py` runs when idle, forks a subagent to pin/archive/consolidate/patch — **archives, never deletes** | `.curator_state` |
 
-技能工具面：`skills_list` / `skill_view` / `skill_manage`。
+Skill tools: `skills_list` / `skill_view` / `skill_manage`.
 
-## 8. 会话持久化
+## 8. Persistence
 
-`~/.hermes/state.db`（SQLite + FTS5）。契约层 `persistence/` 有 34 个 Protocol、22 个 repository，后端 `persistence/sqlite/`。会话有 **lineage**（压缩产生父子），就地压缩用 `active=0/1` 代际归档。轨迹另存 ShareGPT JSON。
+`~/.hermes/state.db` (SQLite + FTS5). The `persistence/` contract layer has 34 Protocols and 22
+repositories; the backend is `persistence/sqlite/`. Sessions have **lineage** (compaction creates
+parent/child), in-place compaction uses `active=0/1` generation archiving. Trajectories are also
+written as ShareGPT JSON.
 
-## 9. 子代理 / cron / IM
+## 9. Subagents / cron / IM
 
-- **子代理**：`spawn.py::_build_child_agent` 在主线程构造子 AIAgent，`DaemonThreadPoolExecutor` 中运行——**同进程线程隔离**，独立 session_id 与 DB 行，可独立 provider/model，`delegate_task.tasks[]` 按 group 并行。
-- **cron**：JSON 存 `~/.hermes/cron/jobs.json`，`scheduler.tick` 驱动，at-most-once（先推进 `next_run_at` 再 dispatch）。
-- **IM**：`gateway/platforms/base.py` 基类 + 插件，adapter 只做 ingress/egress，每平台预设基础 toolset。
+- **Subagents**: `spawn.py::_build_child_agent` builds a child AIAgent on the main thread and runs
+  it in a `DaemonThreadPoolExecutor` — **same-process thread isolation**, own session id and DB
+  rows, own provider/model, `delegate_task.tasks[]` parallel by group.
+- **cron**: JSON at `~/.hermes/cron/jobs.json`, driven by `scheduler.tick`, at-most-once (advance
+  `next_run_at` before dispatch).
+- **IM**: `gateway/platforms/base.py` base class + plugins; adapters do ingress/egress only, each
+  platform pre-sets a base toolset.
 
-## 10. 配置
+## 10. Configuration
 
-- `.env` **只放 secret**，行为配置进 `config.yaml`。
-- 优先级：CLI flag > 环境变量/`.env` > `config.yaml` > 默认值。
-- 路径由 `get_hermes_home()` 决定（context override > `HERMES_HOME` > `~/.hermes`）。
+- `.env` holds **secrets only**; behavior goes in `config.yaml`.
+- Precedence: CLI flag > env/`.env` > `config.yaml` > defaults.
+- Paths come from `get_hermes_home()` (context override > `HERMES_HOME` > `~/.hermes`).
 
 ---
 
-## 11. 对飞廉的取舍结论
+## 11. What we adopt, change, and drop
 
-**照搬**
-- daemon 作为唯一会话权威 + 瘦客户端模型
-- 中断三档语义（interrupt / steer / redirect）
-- `BaseEnvironment` 式的「生命周期与执行原语分离」
-- SKILL.md / agentskills.io 兼容的技能格式
-- 压缩前先剪 tool 结果、再摘要的两段式
-- SQLite + FTS5 + 会话 lineage
+**Adopt**
+- daemon as sole session authority + thin clients
+- interruption triad (interrupt / steer / redirect)
+- `BaseEnvironment`-style lifecycle vs. primitive separation
+- SKILL.md / agentskills.io skill format
+- two-stage compaction (prune tool results, then summarize)
+- SQLite + FTS5 + session lineage
 
-**改造**
-- 「导入即注册」→ 编译期工具清单 + 显式 `ToolDef`
-- thread-local / contextvar 的隐式全局（`_interrupt_requested`、`_last_resolved_tool_names`）→ Rust 必须显式传 `TurnContext`
-- 36 个 `turn_*` 相位 → 收敛成约 8 个显式状态机阶段
+**Change**
+- "import registers itself" → compile-time tool table with explicit `ToolDef`
+- thread-local / contextvar implicit globals (`_interrupt_requested`, `_last_resolved_tool_names`)
+  → Rust must pass an explicit `TurnContext`
+- 36 `turn_*` phases → ~8 explicit state-machine stages
 
-**砍掉**
-- ACP 编辑器适配器、动态 Python 插件系统、22 个 IM 平台（按需做 2–4 个）、五层 i18n、compat 迁移 shim
-- 189 个工具 → v1 控制在 15 个以内
+**Drop**
+- ACP editor adapters, dynamic Python plugin system, 22 IM platforms (we do 2–5 on demand),
+  five-level i18n fallback, compat migration shims
+- 189 tools → cap at 15 for v1

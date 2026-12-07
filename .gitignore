@@ -1,14 +1,23 @@
+# Rust
+/target
+*.rs.bk
+
 # macOS
 .DS_Store
 
-# 环境变量与密钥
+# Env files and secrets
 .env
 .env.*
 !.env.example
 
-# 日志
+# Logs
 *.log
 
-# 编辑器
+# Editors
 .idea/
 .vscode/
+
+# Internal, non-public material (business notes, credentials, drafts).
+# Never committed. If a file here later needs to be shared, move it out and
+# commit it explicitly — do not add negation rules for this directory.
+/internal/
