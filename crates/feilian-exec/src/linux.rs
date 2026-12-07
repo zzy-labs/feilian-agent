@@ -73,6 +73,7 @@ mod tests {
             args: vec!["hi".to_owned()],
             cwd: std::env::temp_dir(),
             env: Default::default(),
+            timeout: std::time::Duration::from_secs(30),
         };
 
         // Skip when bwrap is not installed: the point is the argument shape, and
