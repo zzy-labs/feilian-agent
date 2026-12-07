@@ -18,6 +18,7 @@ use std::time::{Duration, SystemTime};
 use feilian_provider::ToolDefinition;
 use serde_json::Value;
 
+mod delegate_task;
 mod edit_file;
 mod exec_command;
 mod fs_common;
@@ -25,7 +26,9 @@ mod memory;
 mod read_file;
 mod search_files;
 mod session_search;
+mod skill_manage;
 mod skill_view;
+mod skills_list;
 mod update_plan;
 mod web;
 mod write_file;
@@ -33,13 +36,18 @@ mod write_file;
 #[cfg(test)]
 mod tests;
 
+pub use delegate_task::{
+    DelegateRequest, DelegateResponse, DelegateTask, MAX_SUBAGENT_DEPTH, SubagentRunner,
+};
 pub use edit_file::EditFile;
 pub use exec_command::ExecCommand;
 pub use memory::Memory;
 pub use read_file::ReadFile;
 pub use search_files::SearchFiles;
 pub use session_search::SessionSearch;
+pub use skill_manage::SkillManage;
 pub use skill_view::SkillView;
+pub use skills_list::SkillsList;
 pub use update_plan::{PlanItem, PlanStatus, UpdatePlan};
 pub use web::{FetchUrl, WebSearch};
 pub use write_file::WriteFile;
@@ -63,6 +71,16 @@ pub struct ToolContext {
     pub search_endpoint: Option<String>,
     /// Optional API key for `search_endpoint`.
     pub search_api_key: Option<String>,
+    /// Optional home directory for `MEMORY.md` / `USER.md` mirror sync.
+    pub memory_dir: Option<PathBuf>,
+    /// Directory for user-managed skills (`<FEILIAN_HOME>/skills`).
+    pub skills_dir: Option<PathBuf>,
+    /// Character and line limits enforced on persistent memory writes.
+    pub memory_budgets: feilian_memory::MemoryBudgets,
+    /// Current nesting depth (`0` for root sessions).
+    pub subagent_depth: u8,
+    /// Optional runner used by `delegate_task`.
+    pub subagent_runner: Option<Arc<dyn SubagentRunner>>,
 }
 
 impl ToolContext {
@@ -86,7 +104,29 @@ impl ToolContext {
             http_client,
             search_endpoint: None,
             search_api_key: None,
+            memory_dir: None,
+            skills_dir: None,
+            memory_budgets: feilian_memory::MemoryBudgets::default(),
+            subagent_depth: 0,
+            subagent_runner: None,
         }
+    }
+
+    pub fn with_homes(mut self, memory_dir: PathBuf, skills_dir: PathBuf) -> Self {
+        self.memory_dir = Some(memory_dir);
+        self.skills_dir = Some(skills_dir);
+        self
+    }
+
+    pub fn with_memory_budgets(mut self, budgets: feilian_memory::MemoryBudgets) -> Self {
+        self.memory_budgets = budgets;
+        self
+    }
+
+    pub fn with_subagent(mut self, depth: u8, runner: Option<Arc<dyn SubagentRunner>>) -> Self {
+        self.subagent_depth = depth;
+        self.subagent_runner = runner;
+        self
     }
 
     pub fn with_read_files(mut self, read_files: ReadFileCache) -> Self {
@@ -185,7 +225,7 @@ impl ToolRegistry {
         Self::default()
     }
 
-    /// Core v1 tool set (11 tools, comfortably within the 15-tool cap).
+    /// Core v1 tool set (14 tools, within the 15-tool cap).
     pub fn with_builtins() -> Self {
         let mut registry = Self::new();
         registry.register(Box::new(ExecCommand));
@@ -198,7 +238,32 @@ impl ToolRegistry {
         registry.register(Box::new(UpdatePlan));
         registry.register(Box::new(SessionSearch));
         registry.register(Box::new(Memory));
+        registry.register(Box::new(SkillsList));
         registry.register(Box::new(SkillView));
+        registry.register(Box::new(SkillManage));
+        registry.register(Box::new(DelegateTask));
+        registry
+    }
+
+    /// Restricted tool pool for child subagents by `agent_type` and recursion allowance.
+    pub fn for_subagent(agent_type: &str, allow_delegate: bool) -> Self {
+        let mut registry = Self::new();
+        registry.register(Box::new(ExecCommand));
+        registry.register(Box::new(ReadFile));
+        registry.register(Box::new(SearchFiles));
+        registry.register(Box::new(WebSearch));
+        registry.register(Box::new(FetchUrl));
+        registry.register(Box::new(SessionSearch));
+        registry.register(Box::new(SkillsList));
+        registry.register(Box::new(SkillView));
+        if !matches!(agent_type, "Explore" | "Plan") {
+            registry.register(Box::new(WriteFile));
+            registry.register(Box::new(EditFile));
+            registry.register(Box::new(UpdatePlan));
+            if allow_delegate {
+                registry.register(Box::new(DelegateTask));
+            }
+        }
         registry
     }
 

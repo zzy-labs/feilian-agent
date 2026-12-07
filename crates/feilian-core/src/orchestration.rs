@@ -9,11 +9,12 @@ use std::sync::Arc;
 
 use feilian_provider::{Message, ToolCall};
 use feilian_store::Store;
-use feilian_tools::{ReadFileCache, ToolContext, ToolOutput, ToolRegistry};
+use feilian_tools::{ReadFileCache, SubagentRunner, ToolContext, ToolOutput, ToolRegistry};
 use serde_json::Value;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
+use crate::hooks::{HookRunner, PreToolDecision};
 use crate::injection;
 use crate::render::render_tool_message;
 use crate::{ApprovalDecision, ApprovalRequest, Approver, Result, TurnEvent};
@@ -64,6 +65,12 @@ pub(crate) struct BatchConfig {
     pub http_client: reqwest::Client,
     pub search_endpoint: Option<String>,
     pub search_api_key: Option<String>,
+    pub memory_dir: Option<PathBuf>,
+    pub skills_dir: Option<PathBuf>,
+    pub memory_budgets: feilian_memory::MemoryBudgets,
+    pub hooks: HookRunner,
+    pub subagent_depth: u8,
+    pub subagent_runner: Option<Arc<dyn SubagentRunner>>,
 }
 
 /// Execute all `calls` for one model step using concurrent read-only batches
@@ -240,11 +247,45 @@ async fn run_one_tool(cfg: &BatchConfig, call: &ToolCall) -> (ToolOutput, bool) 
         }
     }
 
+    let hook_note = match cfg
+        .hooks
+        .pre_tool_use(&cfg.session_id, &call.name, &arguments)
+        .await
+    {
+        Ok(PreToolDecision::Allow(note)) => note,
+        Ok(PreToolDecision::Block(reason)) => {
+            return (
+                ToolOutput::error(format!("blocked by hook: {reason}"))
+                    .with_notice("this call was blocked by a configured PreToolUse hook"),
+                true,
+            );
+        }
+        Err(error) => return (ToolOutput::error(error.to_string()), false),
+    };
+
     let ctx = build_tool_context(cfg);
-    let output = match cfg.tools.execute(&ctx, &call.name, arguments).await {
+    let mut output = match cfg.tools.execute(&ctx, &call.name, arguments.clone()).await {
         Ok(output) => output,
         Err(error) => ToolOutput::error(error.to_string()),
     };
+    if let Some(note) = hook_note {
+        output = output.with_notice(note);
+    }
+    match cfg
+        .hooks
+        .post_tool_use(
+            &cfg.session_id,
+            &call.name,
+            &arguments,
+            &output.content,
+            output.is_error,
+        )
+        .await
+    {
+        Ok(Some(note)) => output = output.with_notice(note),
+        Ok(None) => {}
+        Err(error) => return (ToolOutput::error(error.to_string()), false),
+    }
     (output, false)
 }
 
@@ -257,6 +298,11 @@ fn build_tool_context(cfg: &BatchConfig) -> ToolContext {
         http_client: cfg.http_client.clone(),
         search_endpoint: cfg.search_endpoint.clone(),
         search_api_key: cfg.search_api_key.clone(),
+        memory_dir: cfg.memory_dir.clone(),
+        skills_dir: cfg.skills_dir.clone(),
+        memory_budgets: cfg.memory_budgets,
+        subagent_depth: cfg.subagent_depth,
+        subagent_runner: cfg.subagent_runner.clone(),
     }
 }
 

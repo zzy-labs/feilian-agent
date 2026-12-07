@@ -13,14 +13,24 @@ use std::path::{Path, PathBuf};
 
 use feilian_store::Store;
 
+pub mod manage;
+
 #[derive(Debug, thiserror::Error)]
 pub enum SkillError {
-    #[error("failed to read the skills directory")]
+    #[error("failed to read or write skills: {0}")]
     Io(#[from] std::io::Error),
     #[error("{path} has no frontmatter block; a skill starts with '---'")]
     MissingFrontmatter { path: PathBuf },
     #[error("{path} has no 'name' in its frontmatter")]
     MissingName { path: PathBuf },
+    #[error("invalid skill input: {0}")]
+    InvalidInput(String),
+    #[error("skill write blocked by security scanner: {0}")]
+    Security(String),
+    #[error("skill `{0}` already exists")]
+    AlreadyExists(String),
+    #[error("skill or file not found: {0}")]
+    NotFound(String),
     #[error("failed to index skills")]
     Store(#[from] feilian_store::StoreError),
 }

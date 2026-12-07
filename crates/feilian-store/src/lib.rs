@@ -19,6 +19,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 mod plans;
+mod sessions;
 mod tool_calls;
 
 pub use tool_calls::ToolCallRecord;
@@ -181,13 +182,12 @@ impl Store {
         Ok(session)
     }
 
-    /// Most recently updated sessions first. Archived sessions are excluded: the
-    /// session list is what a client shows on connect.
+    /// Most recently updated root sessions first. Archived and child sessions are excluded.
     pub fn list_sessions(&self, limit: u32) -> Result<Vec<Session>> {
         let conn = self.conn()?;
         let mut stmt = conn.prepare(
             "SELECT id, title, cwd, provider, model, parent_id, archived, created_at, updated_at
-             FROM sessions WHERE archived = 0 ORDER BY updated_at DESC LIMIT ?1",
+             FROM sessions WHERE archived = 0 AND parent_id IS NULL ORDER BY updated_at DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map([limit], row_to_session)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -328,6 +328,13 @@ impl Store {
             params![i64::from(enabled), now_ms(), name],
         )?;
         Ok(())
+    }
+
+    /// Delete a skill record from the index by name. Returns true if a row existed.
+    pub fn delete_skill(&self, name: &str) -> Result<bool> {
+        let conn = self.conn()?;
+        let affected = conn.execute("DELETE FROM skills WHERE name = ?1", params![name])?;
+        Ok(affected > 0)
     }
 
     /// Write a memory entry. `scope` separates what the model knows about the

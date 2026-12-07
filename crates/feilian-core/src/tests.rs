@@ -484,3 +484,311 @@ fn partition_batches_groups_consecutive_read_only_tools_only() {
     assert!(!batches[1].concurrent && batches[1].calls.len() == 1);
     assert!(batches[2].concurrent && batches[2].calls.len() == 1);
 }
+
+#[tokio::test]
+async fn lifecycle_hooks_wire_into_agent_turn_end_to_end() {
+    if !feilian_exec::sandbox_available() {
+        return;
+    }
+    let hooks = feilian_config::HooksSection {
+        session_start: vec![feilian_config::HookSpec {
+            matcher: None,
+            command: r#"printf '{"additional_context":"start-note"}'"#.to_owned(),
+            timeout_secs: Some(5),
+        }],
+        pre_tool_use: vec![feilian_config::HookSpec {
+            matcher: Some("exec_command".to_owned()),
+            command: r#"cat >/dev/null; printf '{"decision":"deny","reason":"blocked-by-policy"}'"#
+                .to_owned(),
+            timeout_secs: Some(5),
+        }],
+        post_tool_use: vec![feilian_config::HookSpec {
+            matcher: Some("memory".to_owned()),
+            command: r#"cat >/dev/null; printf 'post-note'"#.to_owned(),
+            timeout_secs: Some(5),
+        }],
+        stop: vec![feilian_config::HookSpec {
+            matcher: None,
+            command: r#"printf '{"decision":"block","reason":"verify-once"}'"#.to_owned(),
+            timeout_secs: Some(5),
+        }],
+    };
+
+    let (base_agent, store, session_id) = agent(vec![
+        // Step 1: blocked exec_command + allowed memory call
+        vec![
+            ProviderEvent::ToolCallDelta {
+                index: 0,
+                id: Some("t1".to_owned()),
+                name: Some("exec_command".to_owned()),
+                arguments: Some(r#"{"command":"echo hi"}"#.to_owned()),
+            },
+            ProviderEvent::ToolCallDelta {
+                index: 1,
+                id: Some("t2".to_owned()),
+                name: Some("memory".to_owned()),
+                arguments: Some(
+                    r#"{"action":"set","scope":"memory","key":"k","content":"v"}"#.to_owned(),
+                ),
+            },
+            ProviderEvent::Done {
+                finish_reason: Some("tool_calls".to_owned()),
+            },
+        ],
+        // Step 2: assistant answers -> Stop hook triggers follow-up once
+        vec![
+            ProviderEvent::TextDelta("first".to_owned()),
+            ProviderEvent::Done {
+                finish_reason: Some("stop".to_owned()),
+            },
+        ],
+        // Step 3: final answer after Stop continuation (does not loop infinitely)
+        vec![
+            ProviderEvent::TextDelta("verified".to_owned()),
+            ProviderEvent::Done {
+                finish_reason: Some("stop".to_owned()),
+            },
+        ],
+    ]);
+
+    let agent = base_agent.with_hooks(hooks);
+    let outcome = agent.run_turn(&session_id, "go").await.expect("turn");
+    assert_eq!(outcome.text, "verified");
+    assert_eq!(outcome.steps, 3);
+
+    let messages = store.messages(&session_id).expect("messages");
+    let joined = messages
+        .iter()
+        .map(|m| m.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(joined.contains("start-note"));
+    assert!(joined.contains("blocked-by-policy"));
+    assert!(joined.contains("post-note"));
+    assert!(joined.contains("verify-once"));
+}
+
+#[tokio::test]
+async fn interrupt_aborts_in_flight_model_call_as_cancelled() {
+    struct BlockingProvider {
+        started: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        gate: Arc<tokio::sync::Notify>,
+    }
+
+    impl Provider for BlockingProvider {
+        async fn stream(
+            &self,
+            _request: LlmRequest,
+            events: tokio::sync::mpsc::UnboundedSender<ProviderEvent>,
+        ) -> std::result::Result<(), ProviderError> {
+            let _ = events.send(ProviderEvent::TextDelta("partial".to_owned()));
+            if let Ok(mut tx) = self.started.lock()
+                && let Some(tx) = tx.take()
+            {
+                let _ = tx.send(());
+            }
+            self.gate.notified().await;
+            Ok(())
+        }
+    }
+
+    let store = Arc::new(Store::open_in_memory().expect("store"));
+    let session = store
+        .create_session(feilian_store::NewSession {
+            title: "int".to_owned(),
+            cwd: std::env::temp_dir().display().to_string(),
+            provider: None,
+            model: None,
+            parent_id: None,
+        })
+        .expect("session");
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let control = Arc::new(crate::TurnControl::new());
+    let agent = Agent::new(
+        BlockingProvider {
+            started: Mutex::new(Some(started_tx)),
+            gate: Arc::new(tokio::sync::Notify::new()),
+        },
+        ToolRegistry::with_builtins(),
+        Arc::clone(&store),
+        std::env::temp_dir(),
+        "fake-model",
+    )
+    .with_turn_control(Arc::clone(&control));
+
+    let sid = session.id.clone();
+    let handle = tokio::spawn(async move { agent.run_turn(&sid, "hi").await });
+    started_rx.await.expect("started");
+    control.interrupt();
+    let res = handle.await.expect("join");
+    assert!(matches!(res, Err(crate::TurnError::Cancelled)));
+}
+
+#[tokio::test]
+async fn redirect_cancels_active_model_call_and_continues_with_new_prompt() {
+    struct RedirectProvider {
+        step: std::sync::atomic::AtomicUsize,
+        started: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        gate: Arc<tokio::sync::Notify>,
+    }
+
+    impl Provider for RedirectProvider {
+        async fn stream(
+            &self,
+            _request: LlmRequest,
+            events: tokio::sync::mpsc::UnboundedSender<ProviderEvent>,
+        ) -> std::result::Result<(), ProviderError> {
+            let n = self.step.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n == 0 {
+                let _ = events.send(ProviderEvent::TextDelta("partial answer".to_owned()));
+                if let Ok(mut tx) = self.started.lock()
+                    && let Some(tx) = tx.take()
+                {
+                    let _ = tx.send(());
+                }
+                self.gate.notified().await;
+                return Ok(());
+            }
+            let _ = events.send(ProviderEvent::TextDelta("redirected answer".to_owned()));
+            let _ = events.send(ProviderEvent::Done {
+                finish_reason: Some("stop".to_owned()),
+            });
+            Ok(())
+        }
+    }
+
+    let store = Arc::new(Store::open_in_memory().expect("store"));
+    let session = store
+        .create_session(feilian_store::NewSession {
+            title: "redir".to_owned(),
+            cwd: std::env::temp_dir().display().to_string(),
+            provider: None,
+            model: None,
+            parent_id: None,
+        })
+        .expect("session");
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let control = Arc::new(crate::TurnControl::new());
+    let agent = Agent::new(
+        RedirectProvider {
+            step: std::sync::atomic::AtomicUsize::new(0),
+            started: Mutex::new(Some(started_tx)),
+            gate: Arc::new(tokio::sync::Notify::new()),
+        },
+        ToolRegistry::with_builtins(),
+        Arc::clone(&store),
+        std::env::temp_dir(),
+        "fake-model",
+    )
+    .with_turn_control(Arc::clone(&control));
+
+    let sid = session.id.clone();
+    let handle = tokio::spawn(async move { agent.run_turn(&sid, "initial").await });
+    started_rx.await.expect("started");
+    control.redirect("switch to rust");
+    let outcome = handle.await.expect("join").expect("turn ok");
+    assert_eq!(outcome.text, "redirected answer");
+
+    let msgs = store.messages(&session.id).expect("msgs");
+    let joined: Vec<&str> = msgs.iter().map(|m| m.content.as_str()).collect();
+    let flat = joined.join("\n");
+    assert!(flat.contains("partial answer"));
+    assert!(flat.contains("switch to rust"));
+    assert!(flat.contains("redirected answer"));
+}
+
+#[tokio::test]
+async fn steer_injects_guidance_after_current_tool_batch() {
+    struct SyncTool {
+        started: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    impl Tool for SyncTool {
+        fn definition(&self) -> feilian_provider::ToolDefinition {
+            feilian_provider::ToolDefinition {
+                name: "sync_tool".to_owned(),
+                description: "sync".to_owned(),
+                parameters: serde_json::json!({ "type": "object", "properties": {} }),
+            }
+        }
+        fn call<'a>(
+            &'a self,
+            _ctx: &'a feilian_tools::ToolContext,
+            _arguments: serde_json::Value,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ToolOutput> + Send + 'a>> {
+            Box::pin(async move {
+                if let Ok(mut tx) = self.started.lock()
+                    && let Some(tx) = tx.take()
+                {
+                    let _ = tx.send(());
+                }
+                self.release.notified().await;
+                ToolOutput::success("tool-ok")
+            })
+        }
+    }
+
+    let store = Arc::new(Store::open_in_memory().expect("store"));
+    let session = store
+        .create_session(feilian_store::NewSession {
+            title: "steer".to_owned(),
+            cwd: std::env::temp_dir().display().to_string(),
+            provider: None,
+            model: None,
+            parent_id: None,
+        })
+        .expect("session");
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let mut registry = ToolRegistry::with_builtins();
+    registry.register(Box::new(SyncTool {
+        started: Mutex::new(Some(started_tx)),
+        release: Arc::clone(&release),
+    }));
+
+    let control = Arc::new(crate::TurnControl::new());
+    let provider = FakeProvider::new(vec![
+        vec![
+            ProviderEvent::ToolCallDelta {
+                index: 0,
+                id: Some("c1".to_owned()),
+                name: Some("sync_tool".to_owned()),
+                arguments: Some("{}".to_owned()),
+            },
+            ProviderEvent::Done {
+                finish_reason: Some("tool_calls".to_owned()),
+            },
+        ],
+        vec![
+            ProviderEvent::TextDelta("steered done".to_owned()),
+            ProviderEvent::Done {
+                finish_reason: Some("stop".to_owned()),
+            },
+        ],
+    ]);
+
+    let agent = Agent::new(
+        provider,
+        registry,
+        Arc::clone(&store),
+        std::env::temp_dir(),
+        "fake-model",
+    )
+    .with_turn_control(Arc::clone(&control));
+
+    let sid = session.id.clone();
+    let handle = tokio::spawn(async move { agent.run_turn(&sid, "go").await });
+    started_rx.await.expect("tool running");
+    control.steer("check Cargo.toml too");
+    release.notify_one();
+
+    let outcome = handle.await.expect("join").expect("turn ok");
+    assert_eq!(outcome.text, "steered done");
+
+    let msgs = store.messages(&session.id).expect("msgs");
+    assert!(
+        msgs.iter()
+            .any(|m| m.content.contains("check Cargo.toml too"))
+    );
+}

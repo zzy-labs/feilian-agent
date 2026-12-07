@@ -13,6 +13,7 @@ members = [
     "crates/feilian-approval",
     "crates/feilian-prompts",
     "crates/feilian-skills",
+    "crates/feilian-memory",
     "crates/feilian-tui",
     "crates/feilian-cli",
 ]
@@ -38,6 +39,7 @@ feilian-core = { version = "0.1.0", path = "crates/feilian-core" }
 feilian-approval = { version = "0.1.0", path = "crates/feilian-approval" }
 feilian-prompts = { version = "0.1.0", path = "crates/feilian-prompts" }
 feilian-skills = { version = "0.1.0", path = "crates/feilian-skills" }
+feilian-memory = { version = "0.1.0", path = "crates/feilian-memory" }
 feilian-gateway = { version = "0.1.0", path = "crates/feilian-gateway" }
 feilian-client = { version = "0.1.0", path = "crates/feilian-client" }
 feilian-tui = { version = "0.1.0", path = "crates/feilian-tui" }

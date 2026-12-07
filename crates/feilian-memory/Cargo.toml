@@ -1,0 +1,15 @@
+[package]
+name = "feilian-memory"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+feilian-store.workspace = true
+regex.workspace = true
+thiserror.workspace = true

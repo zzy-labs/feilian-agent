@@ -144,6 +144,10 @@ pub struct FileConfig {
     pub turn: TurnSection,
     #[serde(default)]
     pub web: WebSection,
+    #[serde(default)]
+    pub memory: MemorySection,
+    #[serde(default)]
+    pub hooks: HooksSection,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -188,6 +192,38 @@ pub struct WebSection {
     pub search_api_key_env: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct MemorySection {
+    #[serde(default)]
+    pub memory_chars: Option<usize>,
+    #[serde(default)]
+    pub user_chars: Option<usize>,
+    #[serde(default)]
+    pub max_lines: Option<usize>,
+}
+
+/// One shell lifecycle hook configured under `[hooks]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct HookSpec {
+    #[serde(default)]
+    pub matcher: Option<String>,
+    pub command: String,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct HooksSection {
+    #[serde(default)]
+    pub session_start: Vec<HookSpec>,
+    #[serde(default)]
+    pub pre_tool_use: Vec<HookSpec>,
+    #[serde(default)]
+    pub post_tool_use: Vec<HookSpec>,
+    #[serde(default)]
+    pub stop: Vec<HookSpec>,
+}
+
 /// Explicit CLI-level overrides passed on top of env and `config.toml`.
 #[derive(Debug, Clone, Default)]
 pub struct CliOverrides {
@@ -222,6 +258,10 @@ pub struct ResolvedConfig {
     pub max_steps: usize,
     pub search_endpoint: Option<String>,
     pub search_api_key: Option<String>,
+    pub memory_chars: Option<usize>,
+    pub user_chars: Option<usize>,
+    pub memory_max_lines: Option<usize>,
+    pub hooks: HooksSection,
 }
 
 /// Default `FEILIAN_HOME`: `$FEILIAN_HOME` or `$HOME/.feilian`.
@@ -402,6 +442,10 @@ pub fn resolve(home: &Path, cli: &CliOverrides) -> Result<ResolvedConfig> {
         max_steps,
         search_endpoint,
         search_api_key,
+        memory_chars: file.memory.memory_chars,
+        user_chars: file.memory.user_chars,
+        memory_max_lines: file.memory.max_lines,
+        hooks: file.hooks,
     })
 }
 
@@ -457,6 +501,15 @@ trigger_percent = 60
 
 [turn]
 max_steps = 80
+
+[memory]
+memory_chars = 3000
+user_chars = 1800
+
+[[hooks.pre_tool_use]]
+matcher = "exec_command"
+command = "echo ok"
+timeout_secs = 5
 "#,
         )
         .expect("write toml");
@@ -475,6 +528,13 @@ max_steps = 80
         assert_eq!(resolved.compact_trigger_messages, 25);
         assert_eq!(resolved.compact_trigger_percent, 60);
         assert_eq!(resolved.max_steps, 80);
+        assert_eq!(resolved.memory_chars, Some(3000));
+        assert_eq!(resolved.user_chars, Some(1800));
+        assert_eq!(resolved.hooks.pre_tool_use.len(), 1);
+        assert_eq!(
+            resolved.hooks.pre_tool_use[0].matcher.as_deref(),
+            Some("exec_command")
+        );
 
         let _ = std::fs::remove_dir_all(&home);
     }

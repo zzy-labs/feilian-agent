@@ -5,9 +5,11 @@
 //! decides to use it.
 
 use std::future::Future;
+use std::path::Path;
 use std::pin::Pin;
 
 use feilian_provider::ToolDefinition;
+use feilian_skills::manage::{list_supporting_files, read_supporting_file};
 use serde_json::{Value, json};
 
 use crate::{Tool, ToolContext, ToolOutput};
@@ -38,7 +40,11 @@ impl Tool for SkillView {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "name": { "type": "string", "description": "Skill name from the index" }
+                    "name": { "type": "string", "description": "Skill name from the index" },
+                    "file": {
+                        "type": "string",
+                        "description": "Optional supporting file under references/, scripts/, templates/, or assets/"
+                    }
                 },
                 "required": ["name"]
             }),
@@ -81,9 +87,37 @@ impl Tool for SkillView {
                 return ToolOutput::error(format!("skill {name} is disabled"));
             }
 
-            match std::fs::read_to_string(&record.path) {
-                Ok(content) => ToolOutput::success(strip_frontmatter(&content)),
-                Err(error) => ToolOutput::error(format!("failed to read {}: {error}", record.path)),
+            if let Some(rel_file) = arguments
+                .get("file")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return match read_supporting_file(Path::new(&record.path), rel_file) {
+                    Ok(content) => ToolOutput::success(content),
+                    Err(error) => ToolOutput::error(error.to_string()),
+                };
+            }
+
+            let body = match std::fs::read_to_string(&record.path) {
+                Ok(content) => strip_frontmatter(&content),
+                Err(error) => {
+                    return ToolOutput::error(format!("failed to read {}: {error}", record.path));
+                }
+            };
+
+            let supporting = list_supporting_files(Path::new(&record.path)).unwrap_or_default();
+            if supporting.is_empty() {
+                ToolOutput::success(body)
+            } else {
+                let list = supporting
+                    .into_iter()
+                    .map(|p| format!("- {p}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                ToolOutput::success(format!(
+                    "{body}\n\n## Supporting files\n{list}\n\nCall `skill_view` with `file` to inspect any of these."
+                ))
             }
         })
     }

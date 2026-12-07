@@ -19,19 +19,20 @@ impl Tool for Memory {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "memory".to_owned(),
-            description: "Save or remove a memory: a short note a future conversation will \
-                          need for a complete picture of who the user is, how they like to \
-                          collaborate with you, what behaviours to avoid or repeat, and the \
-                          context behind their work.\n\n\
-                          How to save memories:\n\
-                          - Organize memory semantically by topic, not chronologically.\n\
-                          - Update or remove memories that turn out to be wrong or outdated.\n\
-                          - Do not write duplicate memories. First check if there is an \
-                          existing memory you can update before writing a new one.\n\
-                          - If the user asks you to remember something, save it immediately. \
-                          If they ask you to forget something, find and remove the entry.\n\
-                          - Do not save what is only useful in the current conversation: \
-                          that belongs in the plan or the task list."
+            description: "Save or remove a persistent memory note for future conversations.\n\n\
+                          Types of memory:\n\
+                          - user (scope=user): role, goals, preferences, responsibilities, knowledge.\n\
+                          - feedback / project / reference (scope=memory): collaboration guidance \
+                          (rule + Why + How to apply), ongoing non-derivable work with absolute dates, \
+                          or pointers to external systems.\n\n\
+                          What NOT to save:\n\
+                          - Code patterns, file paths, git history, debugging recipes, or anything \
+                          already in repository docs.\n\
+                          - Ephemeral task plans or current conversation progress (use `update_plan`).\n\n\
+                          Rules:\n\
+                          - Organize semantically by topic, check/update existing keys instead of \
+                          duplicating, and remove stale entries when facts change.\n\
+                          - Every write is scanned for unsafe instructions and leaked secrets."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -83,17 +84,29 @@ impl Tool for Memory {
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .trim();
-                    if content.is_empty() {
-                        return ToolOutput::error("memory set needs content");
-                    }
-                    match ctx.store.set_memory(scope, key, content) {
-                        Ok(()) => ToolOutput::success(format!("saved {scope}/{key}")),
-                        Err(error) => ToolOutput::error(format!("failed to save memory: {error}")),
+                    match feilian_memory::save_memory(
+                        &ctx.store,
+                        ctx.memory_dir.as_deref(),
+                        scope,
+                        key,
+                        content,
+                        &ctx.memory_budgets,
+                    ) {
+                        Ok(outcome) => ToolOutput::success(format!(
+                            "saved {}/{} ({}/{} chars)",
+                            outcome.scope, outcome.key, outcome.used_chars, outcome.limit_chars
+                        )),
+                        Err(error) => ToolOutput::error(error.to_string()),
                     }
                 }
-                "remove" => match ctx.store.remove_memory(scope, key) {
+                "remove" => match feilian_memory::remove_memory(
+                    &ctx.store,
+                    ctx.memory_dir.as_deref(),
+                    scope,
+                    key,
+                ) {
                     Ok(()) => ToolOutput::success(format!("removed {scope}/{key}")),
-                    Err(error) => ToolOutput::error(format!("failed to remove memory: {error}")),
+                    Err(error) => ToolOutput::error(error.to_string()),
                 },
                 other => ToolOutput::error(format!("unknown memory action: {other}")),
             }

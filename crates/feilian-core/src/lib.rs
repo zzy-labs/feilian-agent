@@ -16,10 +16,12 @@ use feilian_provider::{
     ToolCallAssembler,
 };
 use feilian_store::{Store, StoreError};
-use feilian_tools::{ReadFileCache, ToolError, ToolRegistry};
+use feilian_tools::{ReadFileCache, SubagentRunner, ToolError, ToolRegistry};
 use tokio::sync::mpsc;
 
 mod compaction;
+mod control;
+mod hooks;
 pub mod injection;
 mod orchestration;
 mod render;
@@ -28,6 +30,8 @@ mod render;
 mod tests;
 
 pub use compaction::{CompactionOutcome, MICROCOMPACT_CLEARED_STUB, microcompact_history};
+pub use control::TurnControl;
+use hooks::HookRunner;
 use orchestration::{BatchConfig, execute_batches};
 pub use render::system_reminder;
 
@@ -45,6 +49,10 @@ pub enum TurnError {
     Tool(#[from] ToolError),
     #[error("failed to build a prompt")]
     Prompt(String),
+    #[error("lifecycle hook failed: {0}")]
+    Hook(String),
+    #[error("turn was interrupted")]
+    Cancelled,
 }
 
 pub type Result<T> = std::result::Result<T, TurnError>;
@@ -101,6 +109,18 @@ pub enum TurnEvent<'a> {
         tool: &'a str,
         patterns: usize,
     },
+    Steered(&'a str),
+    Redirected(&'a str),
+    SubagentSpawned {
+        child_session_id: &'a str,
+        agent_type: &'a str,
+        description: &'a str,
+    },
+    SubagentFinished {
+        child_session_id: &'a str,
+        summary: &'a str,
+        is_error: bool,
+    },
 }
 
 /// What a completed turn produced.
@@ -146,6 +166,13 @@ pub struct Agent<P: Provider> {
     http_client: reqwest::Client,
     search_endpoint: Option<String>,
     search_api_key: Option<String>,
+    memory_dir: Option<PathBuf>,
+    skills_dir: Option<PathBuf>,
+    memory_budgets: feilian_memory::MemoryBudgets,
+    hooks: feilian_config::HooksSection,
+    control: Arc<TurnControl>,
+    subagent_depth: u8,
+    subagent_runner: Option<Arc<dyn SubagentRunner>>,
 }
 
 impl<P: Provider> Agent<P> {
@@ -182,6 +209,13 @@ impl<P: Provider> Agent<P> {
             http_client,
             search_endpoint: None,
             search_api_key: None,
+            memory_dir: None,
+            skills_dir: None,
+            memory_budgets: feilian_memory::MemoryBudgets::default(),
+            hooks: feilian_config::HooksSection::default(),
+            control: Arc::new(TurnControl::new()),
+            subagent_depth: 0,
+            subagent_runner: None,
         }
     }
 
@@ -228,6 +262,33 @@ impl<P: Provider> Agent<P> {
         self
     }
 
+    pub fn with_homes(mut self, memory_dir: PathBuf, skills_dir: PathBuf) -> Self {
+        self.memory_dir = Some(memory_dir);
+        self.skills_dir = Some(skills_dir);
+        self
+    }
+
+    pub fn with_memory_budgets(mut self, budgets: feilian_memory::MemoryBudgets) -> Self {
+        self.memory_budgets = budgets;
+        self
+    }
+
+    pub fn with_hooks(mut self, hooks: feilian_config::HooksSection) -> Self {
+        self.hooks = hooks;
+        self
+    }
+
+    pub fn with_turn_control(mut self, control: Arc<TurnControl>) -> Self {
+        self.control = control;
+        self
+    }
+
+    pub fn with_subagent(mut self, depth: u8, runner: Option<Arc<dyn SubagentRunner>>) -> Self {
+        self.subagent_depth = depth;
+        self.subagent_runner = runner;
+        self
+    }
+
     pub fn with_approver(mut self, approver: Arc<dyn Approver>) -> Self {
         self.approver = approver;
         self
@@ -252,14 +313,22 @@ impl<P: Provider> Agent<P> {
     where
         F: FnMut(TurnEvent<'_>),
     {
-        self.persist(
-            session_id,
-            &Message::User {
-                content: input.to_owned(),
-            },
-        )?;
+        let hook_runner = HookRunner::new(self.hooks.clone(), self.workspace.clone());
+        let prior = self.history(session_id)?;
+        let initial_content = if prior.is_empty()
+            && let Some(reminder) = hook_runner.session_start(session_id).await?
+        {
+            format!("{}\n\n{input}", system_reminder(&reminder))
+        } else {
+            input.to_owned()
+        };
+        let user_msg = Message::User {
+            content: initial_content,
+        };
+        self.persist(session_id, &user_msg)?;
 
-        let mut history = self.history(session_id)?;
+        let mut history = prior;
+        history.push(user_msg);
         let soft_limit = u32::try_from(
             u64::from(self.context_window) * u64::from(self.compact_trigger_percent) / 100,
         )
@@ -281,8 +350,12 @@ impl<P: Provider> Agent<P> {
         let mut last_input_tokens = 0_u32;
         let mut total_output_tokens = 0_u32;
         let mut total_cache_read = 0_u32;
+        let mut stop_hook_ran = false;
 
         loop {
+            if self.control.is_interrupted() {
+                return Err(TurnError::Cancelled);
+            }
             if steps >= self.max_steps {
                 return Err(TurnError::TooManySteps(self.max_steps));
             }
@@ -298,7 +371,33 @@ impl<P: Provider> Agent<P> {
                 prompt_cache_key: self.prompt_cache_key.clone(),
             };
 
-            let (text, calls, usage) = self.collect(request, &mut on_event).await?;
+            let (text, calls, usage) = match self.collect_step(request, &mut on_event).await? {
+                StepOutcome::Redirected {
+                    partial_text,
+                    prompt,
+                } => {
+                    let partial = if partial_text.trim().is_empty() {
+                        "[redirected by user]".to_owned()
+                    } else {
+                        partial_text
+                    };
+                    let assistant = Message::Assistant {
+                        content: Some(partial),
+                        tool_calls: Vec::new(),
+                    };
+                    self.persist(session_id, &assistant)?;
+                    history.push(assistant);
+                    let next_user = Message::User {
+                        content: prompt.clone(),
+                    };
+                    self.persist(session_id, &next_user)?;
+                    history.push(next_user);
+                    on_event(TurnEvent::Redirected(&prompt));
+                    stop_hook_ran = false;
+                    continue;
+                }
+                StepOutcome::Completed { text, calls, usage } => (text, calls, usage),
+            };
             if usage.input_tokens > 0 {
                 last_input_tokens = usage.input_tokens;
             }
@@ -313,6 +412,19 @@ impl<P: Provider> Agent<P> {
             history.push(assistant);
 
             if calls.is_empty() {
+                if self.drain_interjections(session_id, &mut history, &mut on_event)? {
+                    stop_hook_ran = false;
+                    continue;
+                }
+                if !stop_hook_ran && let Some(reason) = hook_runner.stop(session_id, &text).await? {
+                    stop_hook_ran = true;
+                    let reminder = Message::User {
+                        content: system_reminder(&reason),
+                    };
+                    self.persist(session_id, &reminder)?;
+                    history.push(reminder);
+                    continue;
+                }
                 return Ok(TurnOutcome {
                     text,
                     steps,
@@ -333,15 +445,55 @@ impl<P: Provider> Agent<P> {
                 http_client: self.http_client.clone(),
                 search_endpoint: self.search_endpoint.clone(),
                 search_api_key: self.search_api_key.clone(),
+                memory_dir: self.memory_dir.clone(),
+                skills_dir: self.skills_dir.clone(),
+                memory_budgets: self.memory_budgets,
+                hooks: hook_runner.clone(),
+                subagent_depth: self.subagent_depth,
+                subagent_runner: self.subagent_runner.clone(),
             };
             let tool_messages =
                 execute_batches(&batch_cfg, &assistant_msg_id, &calls, &mut on_event).await?;
             tools_run += tool_messages.len();
             history.extend(tool_messages);
+            if self.drain_interjections(session_id, &mut history, &mut on_event)? {
+                stop_hook_ran = false;
+            }
         }
     }
 
-    /// Drive one model call, returning its text, assembled tool calls, and usage.
+    fn drain_interjections<F>(
+        &self,
+        session_id: &str,
+        history: &mut Vec<Message>,
+        on_event: &mut F,
+    ) -> Result<bool>
+    where
+        F: FnMut(TurnEvent<'_>),
+    {
+        let mut added = false;
+        while let Some(prompt) = self.control.pop_redirect() {
+            let msg = Message::User {
+                content: prompt.clone(),
+            };
+            self.persist(session_id, &msg)?;
+            history.push(msg);
+            on_event(TurnEvent::Redirected(&prompt));
+            added = true;
+        }
+        for prompt in self.control.drain_steers() {
+            let msg = Message::User {
+                content: prompt.clone(),
+            };
+            self.persist(session_id, &msg)?;
+            history.push(msg);
+            on_event(TurnEvent::Steered(&prompt));
+            added = true;
+        }
+        Ok(added)
+    }
+
+    /// Drive one model call without interruption support (used by compaction).
     pub(crate) async fn collect<F>(
         &self,
         request: LlmRequest,
@@ -350,43 +502,58 @@ impl<P: Provider> Agent<P> {
     where
         F: FnMut(TurnEvent<'_>),
     {
+        match self.collect_step(request, on_event).await? {
+            StepOutcome::Completed { text, calls, usage } => Ok((text, calls, usage)),
+            StepOutcome::Redirected { .. } => Err(TurnError::Cancelled),
+        }
+    }
+
+    async fn collect_step<F>(&self, request: LlmRequest, on_event: &mut F) -> Result<StepOutcome>
+    where
+        F: FnMut(TurnEvent<'_>),
+    {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        self.provider.stream(request, tx).await?;
+        let stream_fut = self.provider.stream(request, tx);
+        tokio::pin!(stream_fut);
+        let mut stream_result: Option<std::result::Result<(), ProviderError>> = None;
 
         let mut text = String::new();
         let mut assembler = ToolCallAssembler::default();
         let mut usage = UsageTotals::default();
 
-        while let Some(event) = rx.recv().await {
-            match event {
-                ProviderEvent::TextDelta(delta) => {
-                    on_event(TurnEvent::TextDelta(&delta));
-                    text.push_str(&delta);
+        loop {
+            tokio::select! {
+                _ = self.control.interrupted() => return Err(TurnError::Cancelled),
+                _ = self.control.redirected() => {
+                    if self.control.is_interrupted() {
+                        return Err(TurnError::Cancelled);
+                    }
+                    if let Some(prompt) = self.control.pop_redirect() {
+                        return Ok(StepOutcome::Redirected {
+                            partial_text: text,
+                            prompt,
+                        });
+                    }
                 }
-                ProviderEvent::ToolCallDelta {
-                    index,
-                    id,
-                    name,
-                    arguments,
-                } => assembler.push(index, id.as_deref(), name.as_deref(), arguments.as_deref()),
-                ProviderEvent::Usage {
-                    input_tokens,
-                    output_tokens,
-                    cache_read_tokens,
-                    cache_creation_tokens,
-                } => {
-                    usage.input_tokens = input_tokens
-                        .saturating_add(cache_read_tokens)
-                        .saturating_add(cache_creation_tokens);
-                    usage.output_tokens = usage.output_tokens.saturating_add(output_tokens);
-                    usage.cache_read_tokens =
-                        usage.cache_read_tokens.saturating_add(cache_read_tokens);
+                res = &mut stream_fut, if stream_result.is_none() => {
+                    stream_result = Some(res);
                 }
-                ProviderEvent::ReasoningDelta(_) | ProviderEvent::Done { .. } => {}
+                maybe_event = rx.recv() => {
+                    let Some(event) = maybe_event else { break };
+                    apply_provider_event(event, &mut text, &mut assembler, &mut usage, on_event);
+                }
             }
         }
 
-        Ok((text, assembler.finish(), usage))
+        if let Some(Err(err)) = stream_result {
+            return Err(err.into());
+        }
+
+        Ok(StepOutcome::Completed {
+            text,
+            calls: assembler.finish(),
+            usage,
+        })
     }
 
     fn persist(&self, session_id: &str, message: &Message) -> Result<String> {
@@ -431,5 +598,53 @@ pub(crate) fn role_of(message: &Message) -> &'static str {
         Message::User { .. } => "user",
         Message::Assistant { .. } => "assistant",
         Message::Tool { .. } => "tool",
+    }
+}
+
+enum StepOutcome {
+    Completed {
+        text: String,
+        calls: Vec<ToolCall>,
+        usage: UsageTotals,
+    },
+    Redirected {
+        partial_text: String,
+        prompt: String,
+    },
+}
+
+fn apply_provider_event<F>(
+    event: ProviderEvent,
+    text: &mut String,
+    assembler: &mut ToolCallAssembler,
+    usage: &mut UsageTotals,
+    on_event: &mut F,
+) where
+    F: FnMut(TurnEvent<'_>),
+{
+    match event {
+        ProviderEvent::TextDelta(delta) => {
+            on_event(TurnEvent::TextDelta(&delta));
+            text.push_str(&delta);
+        }
+        ProviderEvent::ToolCallDelta {
+            index,
+            id,
+            name,
+            arguments,
+        } => assembler.push(index, id.as_deref(), name.as_deref(), arguments.as_deref()),
+        ProviderEvent::Usage {
+            input_tokens,
+            output_tokens,
+            cache_read_tokens,
+            cache_creation_tokens,
+        } => {
+            usage.input_tokens = input_tokens
+                .saturating_add(cache_read_tokens)
+                .saturating_add(cache_creation_tokens);
+            usage.output_tokens = usage.output_tokens.saturating_add(output_tokens);
+            usage.cache_read_tokens = usage.cache_read_tokens.saturating_add(cache_read_tokens);
+        }
+        ProviderEvent::ReasoningDelta(_) | ProviderEvent::Done { .. } => {}
     }
 }

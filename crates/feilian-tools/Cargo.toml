@@ -11,7 +11,9 @@ workspace = true
 
 [dependencies]
 feilian-exec.workspace = true
+feilian-memory.workspace = true
 feilian-provider.workspace = true
+feilian-skills.workspace = true
 feilian-store.workspace = true
 ignore.workspace = true
 regex.workspace = true

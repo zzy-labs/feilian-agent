@@ -40,6 +40,26 @@ impl<P: Provider> Agent<P> {
         session_id: &str,
         observed_input_tokens: Option<u32>,
     ) -> Result<CompactionOutcome> {
+        self.compact_inner(session_id, observed_input_tokens, false)
+            .await
+            .map(|(outcome, _, _)| outcome)
+    }
+
+    /// Force Stage 2 compaction unconditionally (used by `/compact`), returning
+    /// `(outcome, before_pending_messages, after_messages)`.
+    pub async fn force_compact(
+        &self,
+        session_id: &str,
+    ) -> Result<(CompactionOutcome, usize, usize)> {
+        self.compact_inner(session_id, None, true).await
+    }
+
+    async fn compact_inner(
+        &self,
+        session_id: &str,
+        observed_input_tokens: Option<u32>,
+        force: bool,
+    ) -> Result<(CompactionOutcome, usize, usize)> {
         let messages = self.store.messages(session_id)?;
         let previous = self.store.latest_compaction(session_id)?;
         let from_seq = previous.as_ref().map(|(to_seq, _)| to_seq + 1).unwrap_or(1);
@@ -48,8 +68,9 @@ impl<P: Provider> Agent<P> {
             .iter()
             .filter(|message| message.seq >= from_seq)
             .collect();
+        let before_count = pending.len();
         if pending.is_empty() {
-            return Ok(CompactionOutcome::NotNeeded);
+            return Ok((CompactionOutcome::NotNeeded, 0, 0));
         }
 
         let estimated_tokens = estimate_tokens(&pending);
@@ -62,8 +83,8 @@ impl<P: Provider> Agent<P> {
         let over_messages = pending.len() >= self.compact_threshold;
         let over_tokens = token_budget > 0 && active_tokens >= token_budget;
 
-        if !over_messages && !over_tokens {
-            return Ok(CompactionOutcome::NotNeeded);
+        if !force && !over_messages && !over_tokens {
+            return Ok((CompactionOutcome::NotNeeded, before_count, before_count));
         }
 
         let new_messages = pending
@@ -97,7 +118,7 @@ impl<P: Provider> Agent<P> {
         let (raw_summary, _, _) = self.collect(request, &mut no_events).await?;
         let summary = format_compact_summary(&raw_summary);
         if summary.trim().is_empty() {
-            return Ok(CompactionOutcome::NotNeeded);
+            return Ok((CompactionOutcome::NotNeeded, before_count, before_count));
         }
 
         let to_seq = pending
@@ -106,7 +127,7 @@ impl<P: Provider> Agent<P> {
             .unwrap_or(from_seq);
         self.store
             .append_compaction(session_id, from_seq, to_seq, &summary)?;
-        Ok(CompactionOutcome::Summarized)
+        Ok((CompactionOutcome::Summarized, before_count, 1))
     }
 }
 

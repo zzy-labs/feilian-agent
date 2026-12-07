@@ -101,7 +101,23 @@ pub(crate) struct SandboxedCommand {
 }
 
 /// Run `request` under the platform sandbox with write access limited to `cwd`.
+/// Execute `request` inside the platform sandbox with empty stdin.
 pub async fn run_sandboxed(request: ExecRequest) -> Result<ExecOutput, ExecError> {
+    run_sandboxed_inner(request, None).await
+}
+
+/// Execute `request` inside the platform sandbox, delivering `stdin_bytes` then closing stdin.
+pub async fn run_sandboxed_with_stdin(
+    request: ExecRequest,
+    stdin_bytes: &[u8],
+) -> Result<ExecOutput, ExecError> {
+    run_sandboxed_inner(request, Some(stdin_bytes)).await
+}
+
+async fn run_sandboxed_inner(
+    request: ExecRequest,
+    stdin_bytes: Option<&[u8]>,
+) -> Result<ExecOutput, ExecError> {
     let sandboxed = wrap_command(&request)?;
 
     let mut command = Command::new(&sandboxed.program);
@@ -109,7 +125,11 @@ pub async fn run_sandboxed(request: ExecRequest) -> Result<ExecOutput, ExecError
         .args(&sandboxed.args)
         .current_dir(&request.cwd)
         .envs(&request.env)
-        .stdin(Stdio::null())
+        .stdin(if stdin_bytes.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         // Cancelling a turn drops this future. Without this, the sandboxed
@@ -120,10 +140,19 @@ pub async fn run_sandboxed(request: ExecRequest) -> Result<ExecOutput, ExecError
     // The timeout drops the future on expiry, which (with kill_on_drop) kills
     // the sandboxed child. Without this a hung command would hold the turn open
     // forever.
-    let output = match tokio::time::timeout(request.timeout, command.output()).await {
-        Ok(result) => result?,
-        Err(_) => return Err(ExecError::Timeout(request.timeout)),
-    };
+    let output = tokio::time::timeout(request.timeout, async {
+        let mut child = command.spawn()?;
+        if let Some(bytes) = stdin_bytes
+            && let Some(mut stdin) = child.stdin.take()
+        {
+            use tokio::io::AsyncWriteExt;
+            let _ = stdin.write_all(bytes).await;
+            drop(stdin);
+        }
+        child.wait_with_output().await
+    })
+    .await
+    .map_err(|_| ExecError::Timeout(request.timeout))??;
 
     Ok(ExecOutput {
         status: output.status.code().unwrap_or(-1),
@@ -360,6 +389,28 @@ mod tests {
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("/tmp"));
         base.join(format!("feilian-exec-sandbox-probe-{}", std::process::id()))
+    }
+
+    #[tokio::test]
+    async fn sandboxed_stdin_is_delivered_and_closed() {
+        if !sandbox_available() {
+            return;
+        }
+        let dir = tempdir::TempDir::new("feilian-exec-stdin");
+        let out = run_sandboxed_with_stdin(
+            ExecRequest {
+                program: "cat".to_owned(),
+                args: Vec::new(),
+                cwd: dir.path().to_path_buf(),
+                env: HashMap::new(),
+                timeout: Duration::from_secs(5),
+            },
+            br#"{"hello":"world"}"#,
+        )
+        .await
+        .expect("stdin run");
+        assert_eq!(out.status, 0);
+        assert_eq!(out.stdout_lossy(), r#"{"hello":"world"}"#);
     }
 }
 

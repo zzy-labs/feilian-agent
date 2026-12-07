@@ -126,6 +126,12 @@ pub fn system(context: &PromptContext, variant: Variant) -> Result<Rendered> {
     variables.insert("workspace", context.workspace.as_str());
     variables.insert("model", context.model.as_str());
 
+    let env_section = environment(context, variant)?
+        .sections
+        .into_iter()
+        .next()
+        .ok_or_else(|| PromptError::Missing("environment".to_owned()))?;
+
     Ok(Rendered {
         sections: vec![
             Section {
@@ -133,12 +139,27 @@ pub fn system(context: &PromptContext, variant: Variant) -> Result<Rendered> {
                 text: render(&load("system", variant)?, &variables)?,
                 cacheable: true,
             },
-            Section {
-                name: "environment",
-                text: render(&load("environment", Variant::Default)?, &variables)?,
-                cacheable: false,
-            },
+            env_section,
         ],
+        variant,
+    })
+}
+
+/// Environment context section appended after the static system identity.
+pub fn environment(context: &PromptContext, variant: Variant) -> Result<Rendered> {
+    let mut variables = HashMap::new();
+    variables.insert("os", context.os.as_str());
+    variables.insert("shell", context.shell.as_str());
+    variables.insert("workspace", context.workspace.as_str());
+    variables.insert("model", context.model.as_str());
+    let _ = variant;
+
+    Ok(Rendered {
+        sections: vec![Section {
+            name: "environment",
+            text: render(&load("environment", Variant::Default)?, &variables)?,
+            cacheable: false,
+        }],
         variant,
     })
 }
@@ -221,20 +242,106 @@ pub fn memory(entries: &[(String, String)], variant: Variant) -> Result<Rendered
     })
 }
 
-/// Render the skill index: one line per enabled skill.
-pub fn skills(index: &[(String, String)], variant: Variant) -> Result<Rendered> {
-    let mut variables = HashMap::new();
-    let rendered_entries = index
+pub const SKILL_BUDGET_CONTEXT_PERCENT: f64 = 0.01;
+pub const SKILL_CHARS_PER_TOKEN: usize = 4;
+pub const DEFAULT_SKILL_CHAR_BUDGET: usize = 8_000;
+pub const MAX_SKILL_LISTING_DESC_CHARS: usize = 1_536;
+const MIN_SKILL_DESC_LEN: usize = 20;
+
+/// Compute the skill-index character budget (1% of context window in chars).
+pub fn skill_char_budget(context_window_tokens: Option<u32>) -> usize {
+    match context_window_tokens {
+        Some(tokens) if tokens > 0 => ((f64::from(tokens) * SKILL_CHARS_PER_TOKEN as f64)
+            * SKILL_BUDGET_CONTEXT_PERCENT)
+            .floor() as usize,
+        _ => DEFAULT_SKILL_CHAR_BUDGET,
+    }
+}
+
+/// Format `(name, description)` entries within `budget` characters.
+///
+/// Mirrors the two-stage shrink-to-fit policy: try full descriptions (capped at
+/// `MAX_SKILL_LISTING_DESC_CHARS`), then truncate uniformly to share remaining
+/// budget, or fall back to `- name` only when per-skill budget drops below 20
+/// chars.
+pub fn format_skills_within_budget(index: &[(String, String)], budget: usize) -> String {
+    if index.is_empty() {
+        return String::new();
+    }
+    let full_entries: Vec<String> = index
         .iter()
-        .map(|(name, description)| {
-            if description.is_empty() {
+        .map(|(name, desc)| {
+            let capped = truncate_chars(desc.trim(), MAX_SKILL_LISTING_DESC_CHARS);
+            if capped.is_empty() {
                 format!("- {name}")
             } else {
-                format!("- {name}: {description}")
+                format!("- {name}: {capped}")
+            }
+        })
+        .collect();
+    let full_total: usize = full_entries
+        .iter()
+        .map(|s| s.chars().count())
+        .sum::<usize>()
+        + full_entries.len().saturating_sub(1);
+    if full_total <= budget {
+        return full_entries.join("\n");
+    }
+
+    let name_overhead: usize = index
+        .iter()
+        .map(|(name, _)| name.chars().count() + 4)
+        .sum::<usize>()
+        + index.len().saturating_sub(1);
+    let available = budget.saturating_sub(name_overhead);
+    let max_desc_len = available / index.len();
+    if max_desc_len < MIN_SKILL_DESC_LEN {
+        return index
+            .iter()
+            .map(|(name, _)| format!("- {name}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+
+    index
+        .iter()
+        .map(|(name, desc)| {
+            let trimmed = truncate_chars(desc.trim(), max_desc_len);
+            if trimmed.is_empty() {
+                format!("- {name}")
+            } else {
+                format!("- {name}: {trimmed}")
             }
         })
         .collect::<Vec<_>>()
-        .join("\n");
+        .join("\n")
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    if max_chars <= 1 {
+        return String::new();
+    }
+    let prefix: String = text.chars().take(max_chars - 1).collect();
+    format!("{prefix}\u{2026}")
+}
+
+/// Render the skill index: one line per enabled skill within default budget.
+pub fn skills(index: &[(String, String)], variant: Variant) -> Result<Rendered> {
+    skills_with_budget(index, None, variant)
+}
+
+/// Render the skill index scaled to `context_window_tokens`.
+pub fn skills_with_budget(
+    index: &[(String, String)],
+    context_window_tokens: Option<u32>,
+    variant: Variant,
+) -> Result<Rendered> {
+    let mut variables = HashMap::new();
+    let rendered_entries =
+        format_skills_within_budget(index, skill_char_budget(context_window_tokens));
     variables.insert("entries", rendered_entries.as_str());
 
     Ok(Rendered {
@@ -245,6 +352,16 @@ pub fn skills(index: &[(String, String)], variant: Variant) -> Result<Rendered> 
         }],
         variant,
     })
+}
+
+/// Built-in role instructions for `Explore`, `Plan`, or `general-purpose` subagents.
+pub fn subagent_system(agent_type: &str, variant: Variant) -> Result<String> {
+    let key = match agent_type {
+        "Explore" => "subagent-explore",
+        "Plan" => "subagent-plan",
+        _ => "subagent-general",
+    };
+    load(key, variant)
 }
 
 /// Human-readable dump, with section boundaries visible. Used by
@@ -322,6 +439,9 @@ fn embedded(name: &str, variant: Variant) -> Option<String> {
         ("skill", _) => include_str!("../prompts/skill.md"),
         ("memory", _) => include_str!("../prompts/memory.md"),
         ("skills", _) => include_str!("../prompts/skills.md"),
+        ("subagent-explore", _) => include_str!("../prompts/subagent-explore.md"),
+        ("subagent-plan", _) => include_str!("../prompts/subagent-plan.md"),
+        ("subagent-general", _) => include_str!("../prompts/subagent-general.md"),
         _ => return None,
     };
     Some(text.to_owned())
@@ -508,5 +628,30 @@ mod tests {
             render("{{unclosed", &variables),
             Err(PromptError::UnknownPlaceholder(_))
         ));
+    }
+
+    #[test]
+    fn skill_index_shrinks_descriptions_before_falling_back_to_names() {
+        let index = vec![
+            ("alpha".to_owned(), "A".repeat(80)),
+            ("beta".to_owned(), "B".repeat(80)),
+        ];
+        let trimmed = format_skills_within_budget(&index, 80);
+        assert!(trimmed.contains("- alpha:"));
+        assert!(trimmed.contains('\u{2026}'));
+        assert!(trimmed.chars().count() <= 80);
+
+        let names_only = format_skills_within_budget(&index, 30);
+        assert_eq!(names_only, "- alpha\n- beta");
+    }
+
+    #[test]
+    fn subagent_prompts_load_per_role() {
+        let explore = subagent_system("Explore", Variant::Default).expect("explore");
+        assert!(explore.contains("READ-ONLY exploration task"));
+        let plan = subagent_system("Plan", Variant::Default).expect("plan");
+        assert!(plan.contains("Critical Files for Implementation"));
+        let general = subagent_system("general-purpose", Variant::Default).expect("general");
+        assert!(general.contains("general-purpose subagent"));
     }
 }

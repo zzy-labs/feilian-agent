@@ -78,7 +78,9 @@ impl Policy {
         match tool {
             // Read-only or DB-confined tools cannot touch host files or external state.
             "read_file" | "search_files" | "session_search" | "skills_list" | "skill_view"
-            | "update_plan" | "memory" | "web_search" | "fetch_url" => Decision::Allow,
+            | "update_plan" | "memory" | "web_search" | "fetch_url" | "delegate_task" => {
+                Decision::Allow
+            }
             "write_file" | "edit_file" => {
                 let path = arguments
                     .get("file_path")
@@ -90,6 +92,22 @@ impl Policy {
                     Decision::Allow
                 }
             }
+            "skill_manage" => match arguments.get("action").and_then(Value::as_str) {
+                Some("delete" | "remove_file") => Decision::AlwaysAsk,
+                Some("write_file") => {
+                    let file = arguments
+                        .get("file")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    if file.replace('\\', "/").starts_with("scripts/") {
+                        Decision::Review
+                    } else {
+                        Decision::Allow
+                    }
+                }
+                Some("create" | "edit" | "patch" | "enable" | "disable") => Decision::Allow,
+                _ => Decision::Review,
+            },
             "exec_command" => {
                 let command = arguments
                     .get("command")
@@ -190,6 +208,51 @@ impl Policy {
         }
         Decision::Allow
     }
+}
+
+/// Strict read-only check used by `Explore` and `Plan` subagents so shell
+/// commands cannot mutate files even inside the sandboxed workspace.
+pub fn is_read_only_command(command: &str) -> bool {
+    const READ_ONLY_PREFIXES: &[&str] = &[
+        "ls",
+        "cat",
+        "head",
+        "tail",
+        "wc",
+        "pwd",
+        "echo",
+        "printf",
+        "date",
+        "which",
+        "whoami",
+        "uname",
+        "basename",
+        "dirname",
+        "realpath",
+        "rg",
+        "grep",
+        "find",
+        "git status",
+        "git diff",
+        "git log",
+        "git show",
+    ];
+    let parsed = parse_command(command);
+    if parsed.unclosed_quote || parsed.pipes_to_shell || parsed.segments.is_empty() {
+        return false;
+    }
+    parsed.segments.iter().all(|segment| {
+        if segment.has_command_subst
+            || segment.has_output_redirect
+            || has_dangerous_flags(&segment.tokens)
+        {
+            return false;
+        }
+        let normalized = segment.normalized_command();
+        READ_ONLY_PREFIXES
+            .iter()
+            .any(|prefix| rules::matches_prefix(&normalized, prefix))
+    })
 }
 
 fn has_dangerous_flags(tokens: &[String]) -> bool {
@@ -371,6 +434,28 @@ mod tests {
         assert_eq!(
             policy.evaluate("write_file", &json!({ "file_path": "/etc/passwd" })),
             Decision::Review
+        );
+        assert_eq!(policy.evaluate("skills_list", &json!({})), Decision::Allow);
+        assert_eq!(
+            policy.evaluate(
+                "skill_manage",
+                &json!({ "action": "create", "name": "notes" })
+            ),
+            Decision::Allow
+        );
+        assert_eq!(
+            policy.evaluate(
+                "skill_manage",
+                &json!({ "action": "write_file", "name": "notes", "file": "scripts/run.sh" })
+            ),
+            Decision::Review
+        );
+        assert_eq!(
+            policy.evaluate(
+                "skill_manage",
+                &json!({ "action": "delete", "name": "notes" })
+            ),
+            Decision::AlwaysAsk
         );
     }
 }

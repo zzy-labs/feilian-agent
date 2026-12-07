@@ -403,11 +403,16 @@ dependencies = [
 name = "feilian-core"
 version = "0.1.0"
 dependencies = [
+ "feilian-config",
+ "feilian-exec",
+ "feilian-memory",
  "feilian-prompts",
  "feilian-provider",
  "feilian-store",
  "feilian-tools",
+ "regex",
  "reqwest",
+ "serde",
  "serde_json",
  "thiserror",
  "tokio",
@@ -429,6 +434,7 @@ dependencies = [
  "feilian-config",
  "feilian-core",
  "feilian-exec",
+ "feilian-memory",
  "feilian-prompts",
  "feilian-protocol",
  "feilian-provider",
@@ -439,6 +445,15 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "feilian-memory"
+version = "0.1.0"
+dependencies = [
+ "feilian-store",
+ "regex",
+ "thiserror",
 ]
 
 [[package]]
@@ -472,6 +487,7 @@ dependencies = [
 name = "feilian-skills"
 version = "0.1.0"
 dependencies = [
+ "feilian-memory",
  "feilian-store",
  "thiserror",
 ]
@@ -490,7 +506,9 @@ name = "feilian-tools"
 version = "0.1.0"
 dependencies = [
  "feilian-exec",
+ "feilian-memory",
  "feilian-provider",
+ "feilian-skills",
  "feilian-store",
  "ignore",
  "regex",
