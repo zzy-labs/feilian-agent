@@ -10,18 +10,25 @@
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use feilian_provider::ToolDefinition;
 use serde_json::Value;
 
 mod exec_command;
+mod memory;
+mod skill_view;
 
 pub use exec_command::ExecCommand;
+pub use memory::Memory;
+pub use skill_view::SkillView;
 
 /// Everything a tool may need about the session it runs in.
 pub struct ToolContext {
     /// The writable workspace; also the sandbox root for command execution.
     pub workspace: PathBuf,
+    /// Persistence for the tools that read or write memory and skills.
+    pub store: Arc<feilian_store::Store>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +104,8 @@ impl ToolRegistry {
     pub fn with_builtins() -> Self {
         let mut registry = Self::new();
         registry.register(Box::new(ExecCommand));
+        registry.register(Box::new(Memory));
+        registry.register(Box::new(SkillView));
         registry
     }
 
@@ -153,8 +162,8 @@ mod tests {
     fn builtin_registry_exposes_exec_command() {
         let registry = ToolRegistry::with_builtins();
         let definitions = registry.definitions();
-        assert_eq!(definitions.len(), 1);
-        assert_eq!(definitions[0].name, "exec_command");
+        let names: Vec<&str> = definitions.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, vec!["exec_command", "memory", "skill_view"]);
         assert!(registry.get("exec_command").is_some());
         assert!(registry.get("missing").is_none());
     }
@@ -164,6 +173,7 @@ mod tests {
         let registry = ToolRegistry::with_builtins();
         let ctx = ToolContext {
             workspace: std::env::temp_dir(),
+            store: Arc::new(feilian_store::Store::open_in_memory().expect("store")),
         };
         assert!(matches!(
             registry.execute(&ctx, "nope", json!({})).await,

@@ -400,6 +400,7 @@ version = "0.1.0"
 dependencies = [
  "feilian-exec",
  "feilian-provider",
+ "feilian-store",
  "serde_json",
  "thiserror",
  "tokio",

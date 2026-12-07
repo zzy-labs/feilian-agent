@@ -356,6 +356,7 @@ impl<P: Provider> Agent<P> {
 
         let ctx = ToolContext {
             workspace: self.workspace.clone(),
+            store: Arc::clone(&self.store),
         };
 
         match self.tools.execute(&ctx, &call.name, arguments).await {

@@ -132,6 +132,7 @@ mod tests {
     fn ctx() -> ToolContext {
         ToolContext {
             workspace: std::env::temp_dir(),
+            store: std::sync::Arc::new(feilian_store::Store::open_in_memory().expect("store")),
         }
     }
 
