@@ -358,7 +358,10 @@ never silently waits.
    otherwise open, because narrowing readable roots breaks ordinary work; a command that prints a
    key would put it in the transcript, and the transcript goes to the model provider, so network
    isolation does not cover this path. The reference implementation does not mask these, so this is
-   deliberately stricter than the design we borrowed. `crates/feilian-exec/tests/escape.rs` holds
+   deliberately stricter than the design we borrowed. The Seatbelt **base policy is a straight copy**
+   of the reference implementation's (`crates/feilian-exec/src/seatbelt_base.sbpl`, Apache-2.0,
+   attributed) rather than a paraphrase: the allowances a real shell, Python and PyTorch need are
+   empirical knowledge we did not earn. `crates/feilian-exec/tests/escape.rs` holds
    the assertions on both platforms.
 2. Secrets in the OS keychain (`keyring` crate); `.env` only as a fallback.
 3. UDS permissions `0600` plus peer credential checks (`SO_PEERCRED` / `LOCAL_PEERCRED`).

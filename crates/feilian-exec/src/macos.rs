@@ -70,49 +70,26 @@ fn build_profile(workspace: &Path) -> String {
         )
     };
 
-    // Deliberately absent: any `network-*` allowance. With `(deny default)` the
-    // child gets no sockets at all.
+    // The base policy is a straight copy of the reference implementation's, so a
+    // future re-sync stays mechanical. Our additions go after it: a shell needs to
+    // read broadly and write only inside the workspace, and the credential stores
+    // must stay masked even though reads are open.
     format!(
-        r#"(version 1)
-(deny default)
-
-; Child processes inherit the policy of their parent.
-(allow process-exec)
-(allow process-fork)
-(allow signal (target same-sandbox))
-(allow process-info* (target same-sandbox))
-
-; sysconf()/uname() calls used by shells and runtimes at startup.
-(allow sysctl-read)
-
-; User and directory lookup.
-(allow mach-lookup
-  (global-name "com.apple.system.opendirectoryd.libinfo"))
-
-; Python multiprocessing and similar runtimes.
-(allow ipc-posix-sem)
-
-; Interactive shells need a pty to not degrade into dumb mode.
-(allow pseudo-tty)
-(allow file-ioctl (regex #"^/dev/ttys[0-9]+"))
-
-; Read anything; write only inside the workspace and temp directories.
+        r#"{base}
+; Read broadly: a coding agent works across the tree it was pointed at.
 (allow file-read*)
+
+; Write only inside the workspace and the temporary directories.
 (allow file-write*
     {writable_rules}
     (literal "/dev/null")
     (literal "/dev/stdout")
     (literal "/dev/stderr")
     (subpath "/dev/fd"))
-
-(allow file-write-data
-  (require-all
-    (path "/dev/null")
-    (vnode-type CHARACTER-DEVICE)))
-{secret_block}"#
+{secret_block}"#,
+        base = include_str!("seatbelt_base.sbpl"),
     )
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

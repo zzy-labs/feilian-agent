@@ -268,6 +268,34 @@ async fn a_symlink_cannot_launder_a_write_outside_the_workspace() {
     assert_ne!(output.status, 0, "the write reported success");
 }
 
+#[tokio::test]
+async fn ordinary_toolchains_still_run() {
+    // A sandbox that is secure and breaks every tool is not usable, and the usual
+    // cause is an allowance list that was tightened without trying real runtimes.
+    // Python and git touch the parts of the base policy that are easiest to break:
+    // sysctl reads and mach lookups.
+    if !require_sandbox() {
+        return;
+    }
+    let workspace = Workspace::new("toolchains");
+    let output = run(
+        &workspace,
+        "python3 -c 'print(42)' && git --version && ls > /dev/null",
+    )
+    .await;
+
+    assert_eq!(
+        output.status,
+        0,
+        "ordinary tools stopped working inside the sandbox: {}",
+        stderr(&output)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("42"),
+        "python did not produce output"
+    );
+}
+
 fn which(program: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
