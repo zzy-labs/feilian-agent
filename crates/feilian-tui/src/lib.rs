@@ -383,37 +383,7 @@ async fn event_loop(
 
             maybe_event = event_rx.recv() => {
                 let Some(event) = maybe_event else { continue };
-                match event {
-                    ServerEvent::TextDelta { text } => state.push_delta(&text),
-                    ServerEvent::ToolStarted { name } => {
-                        state.push_status(format!("running {name}"));
-                    }
-                    ServerEvent::ToolFinished { name, is_error } => {
-                        state.push_status(format!(
-                            "{name} {}",
-                            if is_error { "failed" } else { "finished" }
-                        ));
-                    }
-                    ServerEvent::TurnFailed { message } => {
-                        state.push_error(message);
-                        state.phase = Phase::Idle;
-                    }
-                    ServerEvent::SuspectedInjection { tool, patterns } => {
-                        state.push_status(format!(
-                            "warning: {tool} output matched {patterns} instruction-like pattern(s)"
-                        ));
-                    }
-                    ServerEvent::ApprovalRequested { id, tool, preview } => {
-                        state.request_approval(PendingApproval { id, tool, preview });
-                    }
-                    ServerEvent::TurnCancelled => {
-                        state.finish_streaming();
-                        state.push_status("cancelled");
-                    }
-                    ServerEvent::TurnStarted { .. }
-                    | ServerEvent::TurnCompleted { .. }
-                    | ServerEvent::Unknown => {}
-                }
+                apply_event(state, event);
             }
 
             maybe_update = session_rx.recv() => {
@@ -447,8 +417,9 @@ async fn event_loop(
                                     if let Ok(mut control) = Client::connect_default().await
                                         && let Ok(messages) = control.messages(&id).await
                                     {
-                                        let _ = updates
-                                            .send(SessionUpdate::History(entries_from_messages(&messages)));
+                                        let _ = updates.send(SessionUpdate::History(
+                                            entries_from_messages(&messages),
+                                        ));
                                     }
                                 });
                             }
@@ -460,6 +431,15 @@ async fn event_loop(
 
             maybe_done = done_rx.recv() => {
                 let Some(result) = maybe_done else { continue };
+
+                // The turn task sends every event before the completion message,
+                // but they travel on two channels with no ordering between them.
+                // Without this drain, a late batch of deltas lands after the step
+                // line and the reply is rendered in two pieces.
+                while let Ok(event) = event_rx.try_recv() {
+                    apply_event(state, event);
+                }
+
                 match result {
                     Ok((client, summary)) => {
                         state.finish_streaming();
@@ -476,6 +456,7 @@ async fn event_loop(
                     Err(error) => state.push_error(error.to_string()),
                 }
                 state.phase = Phase::Idle;
+                continue;
             }
 
             _ = tokio::time::sleep(std::time::Duration::from_millis(120)) => {}
@@ -484,6 +465,35 @@ async fn event_loop(
         if state.should_quit {
             return Ok(());
         }
+    }
+}
+
+/// Apply one server event to the transcript.
+fn apply_event(state: &mut AppState, event: ServerEvent) {
+    match event {
+        ServerEvent::TextDelta { text } => state.push_delta(&text),
+        ServerEvent::ToolStarted { name } => state.push_status(format!("running {name}")),
+        ServerEvent::ToolFinished { name, is_error } => state.push_status(format!(
+            "{name} {}",
+            if is_error { "failed" } else { "finished" }
+        )),
+        ServerEvent::TurnFailed { message } => {
+            state.push_error(message);
+            state.phase = Phase::Idle;
+        }
+        ServerEvent::SuspectedInjection { tool, patterns } => state.push_status(format!(
+            "warning: {tool} output matched {patterns} instruction-like pattern(s)"
+        )),
+        ServerEvent::ApprovalRequested { id, tool, preview } => {
+            state.request_approval(PendingApproval { id, tool, preview });
+        }
+        ServerEvent::TurnCancelled => {
+            state.finish_streaming();
+            state.push_status("cancelled");
+        }
+        ServerEvent::TurnStarted { .. }
+        | ServerEvent::TurnCompleted { .. }
+        | ServerEvent::Unknown => {}
     }
 }
 
