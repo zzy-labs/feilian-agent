@@ -295,6 +295,7 @@ version = "0.1.0"
 dependencies = [
  "feilian-client",
  "feilian-gateway",
+ "feilian-prompts",
  "feilian-protocol",
  "feilian-store",
  "feilian-tui",
@@ -337,6 +338,7 @@ version = "0.1.0"
 dependencies = [
  "feilian-approval",
  "feilian-core",
+ "feilian-prompts",
  "feilian-protocol",
  "feilian-provider",
  "feilian-store",
@@ -345,6 +347,13 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "feilian-prompts"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
 ]
 
 [[package]]

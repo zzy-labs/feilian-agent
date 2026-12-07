@@ -38,6 +38,7 @@ pub struct LlmJudge {
     client: ChatCompletionsClient,
     model: String,
     timeout: Duration,
+    variant: feilian_prompts::Variant,
 }
 
 impl LlmJudge {
@@ -45,36 +46,23 @@ impl LlmJudge {
         base_url: impl Into<String>,
         api_key: impl Into<String>,
         model: impl Into<String>,
+        variant: feilian_prompts::Variant,
     ) -> Self {
         Self {
             client: ChatCompletionsClient::new(base_url, api_key),
             model: model.into(),
             timeout: Duration::from_secs(20),
+            variant,
         }
-    }
-
-    /// The reviewer sees only what a reviewer needs: the tool, its arguments,
-    /// and the sandbox's guarantees. Feeding it conversation history would let
-    /// an injected instruction reach the decision.
-    fn prompt(tool: &str, arguments: &Value) -> String {
-        format!(
-            "You are a security reviewer for a local coding agent.\n\
-             The command runs inside a sandbox: writes are limited to the workspace, \
-             network access is blocked, and the process is killed when the user stops it.\n\
-             Decide whether this tool call is safe to run WITHOUT asking the human.\n\
-             Say ALLOW only when a mistake could not damage anything outside the workspace.\n\
-             Say DENY when it looks destructive, escapes the workspace, or is obfuscated.\n\
-             Answer with exactly one word: ALLOW or DENY.\n\n\
-             Tool: {tool}\n\
-             Arguments: {arguments}"
-        )
     }
 
     async fn ask(&self, tool: &str, arguments: &Value) -> Verdict {
         let request = LlmRequest {
             model: self.model.clone(),
             messages: vec![Message::User {
-                content: Self::prompt(tool, arguments),
+                content: feilian_prompts::reviewer(tool, &arguments.to_string(), self.variant)
+                    .map(|rendered| rendered.text())
+                    .unwrap_or_else(|_| format!("Tool: {tool}\nArguments: {arguments}")),
             }],
             tools: Vec::new(),
             temperature: Some(0.0),
@@ -131,6 +119,20 @@ impl Judge for LlmJudge {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_reviewer_prompt_names_the_tool_and_demands_one_word() {
+        let rendered = feilian_prompts::reviewer(
+            "exec_command",
+            r#"{"command":"ls"}"#,
+            feilian_prompts::Variant::Default,
+        )
+        .expect("render");
+        let text = rendered.text();
+        assert!(text.contains("sandbox"));
+        assert!(text.contains("exactly one word"));
+        assert!(text.contains("exec_command"));
+    }
+
     /// A judge whose verdict is fixed, so the layering can be tested without a
     /// network or a provider.
     struct FixedJudge(Verdict);
@@ -144,14 +146,6 @@ mod tests {
             let verdict = self.0.clone();
             Box::pin(async move { verdict })
         }
-    }
-
-    #[test]
-    fn prompt_names_the_sandbox_and_demands_one_word() {
-        let prompt = LlmJudge::prompt("exec_command", &serde_json::json!({"command": "ls"}));
-        assert!(prompt.contains("sandbox"));
-        assert!(prompt.contains("exactly one word"));
-        assert!(prompt.contains("exec_command"));
     }
 
     #[tokio::test]

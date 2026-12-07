@@ -13,6 +13,7 @@ workspace = true
 feilian-approval.workspace = true
 feilian-core.workspace = true
 feilian-protocol.workspace = true
+feilian-prompts.workspace = true
 feilian-provider.workspace = true
 feilian-store.workspace = true
 feilian-tools.workspace = true

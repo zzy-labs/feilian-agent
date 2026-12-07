@@ -38,9 +38,17 @@ fn main() -> ExitCode {
             }
         },
         Some("sessions") => runtime.block_on(list_sessions()),
+        Some("prompt") => {
+            let variant = match args.get(2).map(String::as_str) {
+                Some("anthropic") => feilian_prompts::Variant::Anthropic,
+                _ => feilian_prompts::Variant::Default,
+            };
+            dump_prompt(variant);
+            Ok(())
+        }
         Some(other) => {
             eprintln!("unknown command: {other}");
-            eprintln!("usage: feilian [serve|tui|run <prompt>|sessions]");
+            eprintln!("usage: feilian [serve|tui|run <prompt>|sessions|prompt [anthropic]]");
             return ExitCode::from(2);
         }
         None => {
@@ -131,6 +139,30 @@ async fn list_sessions() -> Result<(), Box<dyn Error>> {
         println!("{}  {}", session.id, session.title);
     }
     Ok(())
+}
+
+/// Print exactly what the model would receive, section by section.
+fn dump_prompt(variant: feilian_prompts::Variant) {
+    let context = feilian_prompts::PromptContext {
+        os: std::env::consts::OS.to_owned(),
+        shell: std::env::var("SHELL")
+            .ok()
+            .and_then(|shell| {
+                std::path::Path::new(&shell)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| "sh".to_owned()),
+        workspace: std::env::current_dir()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default(),
+        model: std::env::var("FEILIAN_MODEL").unwrap_or_else(|_| "unknown".to_owned()),
+    };
+
+    match feilian_prompts::system(&context, variant) {
+        Ok(rendered) => print!("{}", feilian_prompts::dump(&rendered)),
+        Err(error) => eprintln!("failed to render the prompt: {error}"),
+    }
 }
 
 fn feilian_home() -> std::path::PathBuf {

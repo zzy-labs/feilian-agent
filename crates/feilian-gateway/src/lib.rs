@@ -198,10 +198,12 @@ fn auto_review_judge(model: &ModelConfig) -> Option<Arc<dyn Judge>> {
     // from the model doing the actual work.
     let review_model =
         std::env::var("FEILIAN_REVIEW_MODEL").unwrap_or_else(|_| model.model.clone());
+    let provider = std::env::var("FEILIAN_PROVIDER").unwrap_or_else(|_| "deepseek".to_owned());
     Some(Arc::new(LlmJudge::new(
         model.base_url.clone(),
         model.api_key.clone(),
         review_model,
+        feilian_prompts::Variant::for_provider(&provider),
     )))
 }
 
@@ -467,6 +469,28 @@ impl Gateway {
         writer: &mpsc::UnboundedSender<String>,
         cancel: Arc<Notify>,
     ) -> Result<()> {
+        let provider = std::env::var("FEILIAN_PROVIDER").unwrap_or_else(|_| "deepseek".to_owned());
+        let variant = feilian_prompts::Variant::for_provider(&provider);
+        let prompt_context = feilian_prompts::PromptContext {
+            os: std::env::consts::OS.to_owned(),
+            shell: std::env::var("SHELL")
+                .ok()
+                .and_then(|shell| {
+                    std::path::Path::new(&shell)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                })
+                .unwrap_or_else(|| "sh".to_owned()),
+            workspace: self.workspace.display().to_string(),
+            model: self.model.model.clone(),
+        };
+        let system_prompt = feilian_prompts::system(&prompt_context, variant)
+            .map(|rendered| rendered.text())
+            .unwrap_or_else(|error| {
+                eprintln!("failed to build the system prompt: {error}");
+                String::new()
+            });
+
         let agent = Agent::new(
             ChatCompletionsClient::new(&self.model.base_url, &self.model.api_key),
             ToolRegistry::with_builtins(),
@@ -474,6 +498,7 @@ impl Gateway {
             self.workspace.clone(),
             self.model.model.clone(),
         )
+        .with_system_prompt(system_prompt)
         .with_approver(Arc::new(ClientApprover {
             policy: Policy::new(),
             approvals: Arc::clone(&self.approvals),

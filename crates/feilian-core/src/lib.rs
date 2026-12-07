@@ -100,6 +100,9 @@ pub struct Agent<P: Provider> {
     model: String,
     max_steps: usize,
     approver: Arc<dyn Approver>,
+    /// Sent as the first message of every request but never written to the
+    /// transcript: persisting it would duplicate it on every turn.
+    system_prompt: Option<String>,
 }
 
 impl<P: Provider> Agent<P> {
@@ -118,7 +121,13 @@ impl<P: Provider> Agent<P> {
             model: model.into(),
             max_steps: 20,
             approver: Arc::new(AllowAll),
+            system_prompt: None,
         }
+    }
+
+    pub fn with_system_prompt(mut self, prompt: impl Into<String>) -> Self {
+        self.system_prompt = Some(prompt.into());
+        self
     }
 
     /// Replace the approval hook. Defaults to allowing everything, which is only
@@ -155,6 +164,14 @@ impl<P: Provider> Agent<P> {
         )?;
 
         let mut history = self.history(session_id)?;
+        if let Some(system) = &self.system_prompt {
+            history.insert(
+                0,
+                Message::System {
+                    content: system.clone(),
+                },
+            );
+        }
         let mut steps = 0;
         let mut tools_run = 0;
 
@@ -314,12 +331,16 @@ mod tests {
     /// Replays scripted responses so the loop can be tested without a network.
     struct FakeProvider {
         script: Mutex<VecDeque<Vec<ProviderEvent>>>,
+        /// Capture of the last request, so tests can assert on what the model
+        /// actually received.
+        seen: Mutex<Vec<LlmRequest>>,
     }
 
     impl FakeProvider {
         fn new(script: Vec<Vec<ProviderEvent>>) -> Self {
             Self {
                 script: Mutex::new(script.into()),
+                seen: Mutex::new(Vec::new()),
             }
         }
     }
@@ -327,9 +348,12 @@ mod tests {
     impl Provider for FakeProvider {
         async fn stream(
             &self,
-            _request: LlmRequest,
+            request: LlmRequest,
             events: Sender<ProviderEvent>,
         ) -> std::result::Result<(), ProviderError> {
+            if let Ok(mut seen) = self.seen.lock() {
+                seen.push(request);
+            }
             let next = self
                 .script
                 .lock()
@@ -386,6 +410,46 @@ mod tests {
                 finish_reason: Some("tool_calls".to_owned()),
             },
         ]
+    }
+
+    #[tokio::test]
+    async fn the_system_prompt_leads_every_request_but_is_not_persisted() {
+        let store = Arc::new(Store::open_in_memory().expect("store"));
+        let session = store
+            .create_session(feilian_store::NewSession {
+                title: "system".to_owned(),
+                cwd: std::env::temp_dir().display().to_string(),
+                provider: None,
+                model: None,
+                parent_id: None,
+            })
+            .expect("session");
+
+        let provider = FakeProvider::new(vec![vec![
+            ProviderEvent::TextDelta("ok".to_owned()),
+            ProviderEvent::Done {
+                finish_reason: Some("stop".to_owned()),
+            },
+        ]]);
+        // Keep a handle to the provider so the captured request can be inspected.
+        let agent = Agent::new(
+            provider,
+            ToolRegistry::with_builtins(),
+            Arc::clone(&store),
+            std::env::temp_dir(),
+            "fake-model",
+        )
+        .with_system_prompt("SYSTEM-MARKER");
+
+        agent.run_turn(&session.id, "hi").await.expect("turn");
+
+        let messages = store.messages(&session.id).expect("messages");
+        assert_eq!(messages.len(), 2, "the system prompt must not be persisted");
+        assert!(
+            messages
+                .iter()
+                .all(|message| !message.content.contains("SYSTEM-MARKER"))
+        );
     }
 
     #[tokio::test]
