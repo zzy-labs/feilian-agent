@@ -319,7 +319,8 @@ rather than a reload.
 
 **Auth is Cloudflare Access**, and that only works if all three of these hold:
 
-1. The origin is reachable **only** through a Cloudflare Tunnel — no public port, no origin IP in DNS.
+1. The origin is not directly reachable: Cloudflare Tunnel dials out, and the daemon binds loopback
+   behind Pingclair, which is the only public listener.
 2. The daemon **verifies the `Cf-Access-Jwt-Assertion` header** against Cloudflare's JWKS (aud, iss,
    exp). Passing through the edge does not make a request trustworthy.
 3. State-changing requests carry CSRF protection, because the settings page can change API keys.

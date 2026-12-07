@@ -28,15 +28,36 @@ This document is a design, not an implementation record. Nothing here is built y
 ## Shape
 
 ```
-Browser ──HTTPS──► Cloudflare (Access) ──Tunnel──► daemon:8080
-                                                      │
-                              GET /  ────────────────► embedded SPA
-                              GET /assets/*  ────────► embedded assets
-                              GET /api/ws  ──────────► JSON-RPC session
+Browser ──HTTPS──► Cloudflare (Access) ──► Pingclair ──► feilian daemon
+                                             (TLS,         (127.0.0.1:8080
+                                              HTTP/2/3,     only)
+                                              compression)
 ```
 
 One origin, no CORS, no separate API host. The SPA is served from the same place the WebSocket
 lives, so cookies and CSRF rules stay simple.
+
+**Pingclair** (<https://github.com/dorianverlaine/pingclair>) is the front door: a Rust server on
+Pingora that terminates TLS, speaks HTTP/2 and HTTP/3, compresses, and reverse-proxies.
+
+Keeping the boundary there means the daemon does not implement TLS, certificate renewal, or
+compression — the pieces most likely to be subtly wrong — and it can bind `127.0.0.1` with **no
+public listener at all**, so a bug in the Rust HTTP layer cannot expose the daemon directly.
+
+```caddyfile
+# Pingclairfile — the only process listening on a public address
+chat.example.com {
+    tls auto
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+The Cloudflare Access JWT is still verified **in the daemon**, not in the proxy (§Auth): trusting a
+header because a proxy added it assumes the proxy is the only way in, which stops being true the
+moment someone reaches the port directly. Two independent checks is the point.
+
+Install scripts should ship both binaries and a `Pingclairfile` that is already valid, so a fresh VPS
+is one command away from a working surface.
 
 ## Session transport
 
@@ -72,7 +93,8 @@ the other clients cannot reach — otherwise behaviour drifts between surfaces.
 Cloudflare Access authenticates the human; it does not authenticate the request. All three of these,
 or the door is decorative:
 
-1. **Origin is tunnel-only.** No public port, no origin IP in DNS. `cloudflared` dials out.
+1. **Origin is not directly reachable.** Cloudflare Tunnel dials out, or the firewall admits only
+   Cloudflare's ranges to Pingclair. The daemon itself listens on loopback only.
 2. **The daemon verifies `Cf-Access-Jwt-Assertion`** against Cloudflare's JWKS: signature, `aud`,
    `iss`, `exp`. Cache the keys; refetch on unknown `kid`. Reject requests without the header
    unless `FEILIAN_WEB_INSECURE=1` **and** the peer is loopback (development only).
