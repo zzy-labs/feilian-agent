@@ -1,0 +1,495 @@
+//! Layered configuration for Feilian.
+//!
+//! Precedence: CLI overrides > environment variables > `<FEILIAN_HOME>/config.toml`
+//! > built-in defaults. Secrets come from env -> OS keychain -> `secrets.env`.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+pub mod secrets;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("failed to read or write config")]
+    Io(#[from] std::io::Error),
+    #[error("invalid TOML in config.toml: {0}")]
+    TomlRead(#[from] toml::de::Error),
+    #[error("failed to serialize config.toml: {0}")]
+    TomlWrite(String),
+    #[error("unknown provider or profile: {0}")]
+    UnknownProfile(String),
+    #[error("missing model for provider {0}; set FEILIAN_MODEL or profile.model")]
+    MissingModel(String),
+    #[error("missing API key ({env_var}) for provider {provider}")]
+    MissingApiKey { provider: String, env_var: String },
+    #[error("keychain error: {0}")]
+    Keychain(String),
+}
+
+pub type Result<T> = std::result::Result<T, ConfigError>;
+
+/// Wire protocol spoken with an LLM endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireKind {
+    ChatCompletions,
+    Responses,
+    AnthropicMessages,
+}
+
+/// Who decides when approval policy says a call needs review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalMode {
+    Default,
+    #[default]
+    Auto,
+    DontAsk,
+    Bypass,
+}
+
+impl ApprovalMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "default" => Some(Self::Default),
+            "auto" => Some(Self::Auto),
+            "dont_ask" | "dont-ask" => Some(Self::DontAsk),
+            "bypass" => Some(Self::Bypass),
+            _ => None,
+        }
+    }
+}
+
+/// One named provider/model profile in `config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileConfig {
+    pub provider: String,
+    #[serde(default)]
+    pub wire: Option<WireKind>,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+    #[serde(default)]
+    pub context_window: Option<u32>,
+}
+
+/// Built-in provider defaults (Hermes `ProviderProfile` equivalent).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderDefaults {
+    pub provider: &'static str,
+    pub wire: WireKind,
+    pub base_url: &'static str,
+    pub key_env: &'static str,
+    pub default_model: &'static str,
+    pub context_window: u32,
+}
+
+pub fn builtin_provider(name: &str) -> Option<ProviderDefaults> {
+    match name {
+        "deepseek" => Some(ProviderDefaults {
+            provider: "deepseek",
+            wire: WireKind::ChatCompletions,
+            base_url: "https://api.deepseek.com/v1",
+            key_env: "DEEPSEEK_API_KEY",
+            default_model: "deepseek-flash",
+            context_window: 128_000,
+        }),
+        "openrouter" => Some(ProviderDefaults {
+            provider: "openrouter",
+            wire: WireKind::ChatCompletions,
+            base_url: "https://openrouter.ai/api/v1",
+            key_env: "OPENROUTER_API_KEY",
+            default_model: "nvidia/nemotron-3-ultra-550b-a55b:free",
+            context_window: 128_000,
+        }),
+        "openai" => Some(ProviderDefaults {
+            provider: "openai",
+            wire: WireKind::Responses,
+            base_url: "https://api.openai.com/v1",
+            key_env: "OPENAI_API_KEY",
+            default_model: "gpt-5",
+            context_window: 256_000,
+        }),
+        "anthropic" => Some(ProviderDefaults {
+            provider: "anthropic",
+            wire: WireKind::AnthropicMessages,
+            base_url: "https://api.anthropic.com",
+            key_env: "ANTHROPIC_API_KEY",
+            default_model: "",
+            context_window: 200_000,
+        }),
+        _ => None,
+    }
+}
+
+/// On-disk `config.toml` representation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct FileConfig {
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub profiles: HashMap<String, ProfileConfig>,
+    #[serde(default)]
+    pub approval: ApprovalSection,
+    #[serde(default)]
+    pub review: ReviewSection,
+    #[serde(default)]
+    pub compaction: CompactionSection,
+    #[serde(default)]
+    pub turn: TurnSection,
+    #[serde(default)]
+    pub web: WebSection,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ApprovalSection {
+    #[serde(default)]
+    pub mode: Option<ApprovalMode>,
+    #[serde(default)]
+    pub allow: Vec<String>,
+    #[serde(default)]
+    pub deny: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ReviewSection {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CompactionSection {
+    #[serde(default)]
+    pub trigger_messages: Option<usize>,
+    #[serde(default)]
+    pub trigger_percent: Option<u8>,
+    #[serde(default)]
+    pub keep_recent_tool_results: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct TurnSection {
+    #[serde(default)]
+    pub max_steps: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct WebSection {
+    #[serde(default)]
+    pub search_endpoint: Option<String>,
+    #[serde(default)]
+    pub search_api_key_env: Option<String>,
+}
+
+/// Explicit CLI-level overrides passed on top of env and `config.toml`.
+#[derive(Debug, Clone, Default)]
+pub struct CliOverrides {
+    pub profile: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub base_url: Option<String>,
+    pub approval_mode: Option<ApprovalMode>,
+    pub max_steps: Option<usize>,
+}
+
+/// Fully resolved runtime configuration.
+#[derive(Debug, Clone)]
+pub struct ResolvedConfig {
+    pub home: PathBuf,
+    pub profile_name: String,
+    pub provider: String,
+    pub wire: WireKind,
+    pub base_url: String,
+    pub model: String,
+    pub api_key_env: String,
+    pub api_key: String,
+    pub context_window: u32,
+    pub approval_mode: ApprovalMode,
+    pub allow_rules: Vec<String>,
+    pub deny_rules: Vec<String>,
+    pub auto_review: bool,
+    pub review_model: String,
+    pub compact_trigger_messages: usize,
+    pub compact_trigger_percent: u8,
+    pub microcompact_keep_recent: usize,
+    pub max_steps: usize,
+    pub search_endpoint: Option<String>,
+    pub search_api_key: Option<String>,
+}
+
+/// Default `FEILIAN_HOME`: `$FEILIAN_HOME` or `$HOME/.feilian`.
+pub fn feilian_home() -> PathBuf {
+    if let Ok(home) = std::env::var("FEILIAN_HOME")
+        && !home.is_empty()
+    {
+        return PathBuf::from(home);
+    }
+    let base = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
+    PathBuf::from(base).join(".feilian")
+}
+
+/// Load `config.toml` if present; missing file yields empty defaults.
+pub fn load_file_config(home: &Path) -> Result<FileConfig> {
+    let path = home.join("config.toml");
+    if !path.is_file() {
+        return Ok(FileConfig::default());
+    }
+    let raw = std::fs::read_to_string(path)?;
+    Ok(toml::from_str(&raw)?)
+}
+
+/// Persist a new allow or deny command prefix rule into `<FEILIAN_HOME>/config.toml`.
+pub fn add_approval_rule(home: &Path, rule: &str, allow: bool) -> Result<()> {
+    std::fs::create_dir_all(home)?;
+    let mut cfg = load_file_config(home)?;
+    let list = if allow {
+        &mut cfg.approval.allow
+    } else {
+        &mut cfg.approval.deny
+    };
+    if !list.iter().any(|existing| existing == rule) {
+        list.push(rule.to_owned());
+    }
+    let encoded =
+        toml::to_string_pretty(&cfg).map_err(|error| ConfigError::TomlWrite(error.to_string()))?;
+    std::fs::write(home.join("config.toml"), encoded)?;
+    Ok(())
+}
+
+/// Resolve layered configuration without mutating process env.
+pub fn resolve(home: &Path, cli: &CliOverrides) -> Result<ResolvedConfig> {
+    let file = load_file_config(home)?;
+
+    let env_profile = std::env::var("FEILIAN_PROFILE")
+        .ok()
+        .filter(|s| !s.is_empty());
+    let profile_name = cli
+        .profile
+        .clone()
+        .or(env_profile)
+        .or_else(|| file.profile.clone())
+        .unwrap_or_else(|| "default".to_owned());
+
+    let profile_cfg = file.profiles.get(&profile_name);
+    let env_provider = std::env::var("FEILIAN_PROVIDER")
+        .ok()
+        .filter(|s| !s.is_empty());
+    let provider = cli
+        .provider
+        .clone()
+        .or(env_provider)
+        .or_else(|| profile_cfg.map(|p| p.provider.clone()))
+        .unwrap_or_else(|| "deepseek".to_owned());
+
+    let defaults = builtin_provider(&provider);
+    if defaults.is_none() && profile_cfg.and_then(|p| p.base_url.as_ref()).is_none() {
+        return Err(ConfigError::UnknownProfile(provider));
+    }
+
+    let wire = profile_cfg
+        .and_then(|p| p.wire)
+        .or_else(|| defaults.as_ref().map(|d| d.wire))
+        .unwrap_or(WireKind::ChatCompletions);
+
+    let env_base_url = std::env::var("FEILIAN_BASE_URL")
+        .ok()
+        .filter(|s| !s.is_empty());
+    let base_url = cli
+        .base_url
+        .clone()
+        .or(env_base_url)
+        .or_else(|| profile_cfg.and_then(|p| p.base_url.clone()))
+        .or_else(|| defaults.as_ref().map(|d| d.base_url.to_owned()))
+        .unwrap_or_default();
+
+    let env_model = std::env::var("FEILIAN_MODEL")
+        .ok()
+        .filter(|s| !s.is_empty());
+    let model = cli
+        .model
+        .clone()
+        .or(env_model)
+        .or_else(|| profile_cfg.and_then(|p| p.model.clone()))
+        .or_else(|| {
+            defaults
+                .as_ref()
+                .map(|d| d.default_model.to_owned())
+                .filter(|m| !m.is_empty())
+        })
+        .ok_or_else(|| ConfigError::MissingModel(provider.clone()))?;
+
+    let api_key_env = profile_cfg
+        .and_then(|p| p.api_key_env.clone())
+        .or_else(|| defaults.as_ref().map(|d| d.key_env.to_owned()))
+        .unwrap_or_else(|| "FEILIAN_API_KEY".to_owned());
+
+    let api_key = secrets::resolve_secret(home, &api_key_env, true).ok_or_else(|| {
+        ConfigError::MissingApiKey {
+            provider: provider.clone(),
+            env_var: api_key_env.clone(),
+        }
+    })?;
+
+    let context_window = profile_cfg
+        .and_then(|p| p.context_window)
+        .or_else(|| defaults.as_ref().map(|d| d.context_window))
+        .unwrap_or(128_000);
+
+    let env_mode = std::env::var("FEILIAN_APPROVAL_MODE")
+        .ok()
+        .and_then(|raw| ApprovalMode::parse(&raw));
+    let approval_mode = cli
+        .approval_mode
+        .or(env_mode)
+        .or(file.approval.mode)
+        .unwrap_or(ApprovalMode::Auto);
+
+    let env_review = std::env::var("FEILIAN_AUTO_REVIEW")
+        .ok()
+        .map(|v| v != "off" && v != "0");
+    let auto_review = env_review.or(file.review.enabled).unwrap_or(true);
+    let review_model = std::env::var("FEILIAN_REVIEW_MODEL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or(file.review.model)
+        .unwrap_or_else(|| model.clone());
+
+    let compact_trigger_messages = std::env::var("FEILIAN_COMPACT_AFTER")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .or(file.compaction.trigger_messages)
+        .unwrap_or(40);
+    let compact_trigger_percent = file.compaction.trigger_percent.unwrap_or(50).clamp(10, 95);
+    let microcompact_keep_recent = file.compaction.keep_recent_tool_results.unwrap_or(6);
+
+    let max_steps = cli.max_steps.or(file.turn.max_steps).unwrap_or(100);
+
+    let search_endpoint = std::env::var("FEILIAN_SEARCH_ENDPOINT")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or(file.web.search_endpoint);
+    let search_api_key = file
+        .web
+        .search_api_key_env
+        .as_deref()
+        .and_then(|var| secrets::resolve_secret(home, var, true));
+
+    Ok(ResolvedConfig {
+        home: home.to_path_buf(),
+        profile_name,
+        provider,
+        wire,
+        base_url,
+        model,
+        api_key_env,
+        api_key,
+        context_window,
+        approval_mode,
+        allow_rules: file.approval.allow,
+        deny_rules: file.approval.deny,
+        auto_review,
+        review_model,
+        compact_trigger_messages,
+        compact_trigger_percent,
+        microcompact_keep_recent,
+        max_steps,
+        search_endpoint,
+        search_api_key,
+    })
+}
+
+/// Resolve non-secret defaults for diagnostics / `feilian prompt dump`.
+pub fn resolve_display_settings(home: &Path) -> (String, String) {
+    let file = load_file_config(home).unwrap_or_default();
+    let profile_name = std::env::var("FEILIAN_PROFILE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| file.profile.clone())
+        .unwrap_or_else(|| "default".to_owned());
+    let profile = file.profiles.get(&profile_name);
+    let provider = std::env::var("FEILIAN_PROVIDER")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| profile.map(|p| p.provider.clone()))
+        .unwrap_or_else(|| "deepseek".to_owned());
+    let model = std::env::var("FEILIAN_MODEL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| profile.and_then(|p| p.model.clone()))
+        .or_else(|| builtin_provider(&provider).map(|d| d.default_model.to_owned()))
+        .unwrap_or_else(|| "unknown".to_owned());
+    (provider, model)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_home(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        dir
+    }
+
+    #[test]
+    fn resolves_toml_profile_and_cli_overrides() {
+        let home = temp_home("feilian-cfg-profile");
+        std::fs::write(
+            home.join("config.toml"),
+            r#"
+profile = "work"
+
+[profiles.work]
+provider = "anthropic"
+model = "anthropic-work-model"
+
+[compaction]
+trigger_messages = 25
+trigger_percent = 60
+
+[turn]
+max_steps = 80
+"#,
+        )
+        .expect("write toml");
+        secrets::store_secret(&home, "ANTHROPIC_API_KEY", "sk-ant-test", false).expect("secret");
+
+        // Isolate from developer env if set.
+        let cli = CliOverrides {
+            provider: Some("anthropic".to_owned()),
+            model: Some("anthropic-cli-model".to_owned()),
+            ..CliOverrides::default()
+        };
+        let resolved = resolve(&home, &cli).expect("resolve");
+        assert_eq!(resolved.wire, WireKind::AnthropicMessages);
+        assert_eq!(resolved.model, "anthropic-cli-model");
+        assert_eq!(resolved.api_key, "sk-ant-test");
+        assert_eq!(resolved.compact_trigger_messages, 25);
+        assert_eq!(resolved.compact_trigger_percent, 60);
+        assert_eq!(resolved.max_steps, 80);
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn persists_approval_rules_without_duplicating() {
+        let home = temp_home("feilian-cfg-rules");
+        add_approval_rule(&home, "cargo fmt", true).expect("add");
+        add_approval_rule(&home, "cargo fmt", true).expect("dup");
+        add_approval_rule(&home, "rm -rf", false).expect("deny");
+
+        let file = load_file_config(&home).expect("load");
+        assert_eq!(file.approval.allow, vec!["cargo fmt"]);
+        assert_eq!(file.approval.deny, vec!["rm -rf"]);
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}

@@ -1,14 +1,16 @@
 //! `feilian` entry point.
 //!
-//! `serve` runs the daemon; `tui`, `run`, and `sessions` are thin clients on the
-//! same socket. Everything but `serve` goes through `feilian-client`, so there is
-//! one client implementation for all front ends.
+//! `serve` runs the daemon; `tui`, `run`, `sessions`, `doctor`, and `config`
+//! are front-end commands. Everything that talks to sessions goes through
+//! `feilian-client`.
 
 use std::error::Error;
+use std::io::IsTerminal;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use feilian_client::Client;
+use feilian_config::{CliOverrides, feilian_home};
 use feilian_protocol::{ServerEvent, TurnSummary};
 use feilian_store::Store;
 use tokio::sync::mpsc;
@@ -26,11 +28,7 @@ fn main() -> ExitCode {
 
     let result = match args.get(1).map(String::as_str) {
         Some("serve") => runtime.block_on(serve()),
-        Some("tui") => runtime.block_on(async {
-            ensure_daemon().await?;
-            feilian_tui::run().await?;
-            Ok::<(), Box<dyn Error>>(())
-        }),
+        Some("tui") => runtime.block_on(run_tui()),
         Some("run") => match args.get(2) {
             Some(prompt) => runtime.block_on(run_once(prompt)),
             None => {
@@ -47,18 +45,28 @@ fn main() -> ExitCode {
             dump_prompt(variant);
             Ok(())
         }
+        Some("doctor") => runtime.block_on(doctor()),
+        Some("config") => config_cmd(&args[2..]),
+        Some("--version" | "-V" | "version") => {
+            print_version();
+            return ExitCode::SUCCESS;
+        }
+        Some("--help" | "-h" | "help") => {
+            print_usage();
+            return ExitCode::SUCCESS;
+        }
         Some(other) => {
             eprintln!("unknown command: {other}");
-            eprintln!("usage: feilian [serve|tui|run <prompt>|sessions|prompt [anthropic]]");
+            print_usage();
             return ExitCode::from(2);
         }
         None => {
-            println!(
-                "feilian {} (protocol v{})",
-                env!("CARGO_PKG_VERSION"),
-                feilian_protocol::PROTOCOL_VERSION
-            );
-            return ExitCode::SUCCESS;
+            if std::io::stdout().is_terminal() {
+                runtime.block_on(run_tui())
+            } else {
+                print_version();
+                return ExitCode::SUCCESS;
+            }
         }
     };
 
@@ -69,6 +77,26 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn print_version() {
+    println!(
+        "feilian {} (protocol v{})",
+        env!("CARGO_PKG_VERSION"),
+        feilian_protocol::PROTOCOL_VERSION
+    );
+}
+
+fn print_usage() {
+    eprintln!(
+        "usage: feilian [tui|serve|run <prompt>|sessions|prompt [anthropic]|doctor|config|version]"
+    );
+}
+
+async fn run_tui() -> Result<(), Box<dyn Error>> {
+    ensure_daemon().await?;
+    feilian_tui::run().await?;
+    Ok(())
 }
 
 /// True when the running daemon started before this executable was built.
@@ -133,7 +161,6 @@ async fn daemon_reachable(socket: &std::path::Path) -> bool {
 async fn serve() -> Result<(), Box<dyn Error>> {
     let home = feilian_home();
     std::fs::create_dir_all(&home)?;
-    load_local_secrets(&home);
 
     let store = Arc::new(Store::open(home.join("state.db"))?);
 
@@ -144,7 +171,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         Ok(count) => println!("indexed {count} skill(s) from {}", skills_dir.display()),
         Err(error) => eprintln!("failed to index skills: {error}"),
     }
-    let model = feilian_gateway::ModelConfig::from_env()?;
+    let model = feilian_gateway::ModelConfig::load(&home)?;
     let socket = home.join("feilian.sock");
 
     // Recorded so a client can tell whether this daemon predates its own binary.
@@ -156,7 +183,10 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     let _ = std::fs::write(home.join("daemon.pid"), std::process::id().to_string());
 
     println!("feilian daemon listening on {}", socket.display());
-    println!("model: {} at {}", model.model, model.base_url);
+    println!(
+        "provider: {} ({:?})  model: {} at {}",
+        model.provider, model.wire, model.model, model.base_url
+    );
 
     Arc::new(feilian_gateway::Gateway::new(
         store,
@@ -201,10 +231,19 @@ async fn run_once(prompt: &str) -> Result<(), Box<dyn Error>> {
     let _ = printing.await;
 
     println!();
-    eprintln!(
-        "[{} step(s) · {} tool call(s)]",
-        summary.steps, summary.tools_run
-    );
+    if let (Some(in_tok), Some(out_tok)) = (summary.input_tokens, summary.output_tokens)
+        && (in_tok > 0 || out_tok > 0)
+    {
+        eprintln!(
+            "[{} step(s) · {} tool call(s) · {} in / {} out tokens]",
+            summary.steps, summary.tools_run, in_tok, out_tok
+        );
+    } else {
+        eprintln!(
+            "[{} step(s) · {} tool call(s)]",
+            summary.steps, summary.tools_run
+        );
+    }
     Ok(())
 }
 
@@ -224,6 +263,7 @@ async fn list_sessions() -> Result<(), Box<dyn Error>> {
 
 /// Print exactly what the model would receive, section by section.
 fn dump_prompt(variant: feilian_prompts::Variant) {
+    let (_provider, model) = feilian_config::resolve_display_settings(&feilian_home());
     let context = feilian_prompts::PromptContext {
         os: std::env::consts::OS.to_owned(),
         shell: std::env::var("SHELL")
@@ -237,12 +277,70 @@ fn dump_prompt(variant: feilian_prompts::Variant) {
         workspace: std::env::current_dir()
             .map(|path| path.display().to_string())
             .unwrap_or_default(),
-        model: std::env::var("FEILIAN_MODEL").unwrap_or_else(|_| "unknown".to_owned()),
+        model,
     };
 
     match feilian_prompts::system(&context, variant) {
         Ok(rendered) => print!("{}", feilian_prompts::dump(&rendered)),
         Err(error) => eprintln!("failed to render the prompt: {error}"),
+    }
+}
+
+async fn doctor() -> Result<(), Box<dyn Error>> {
+    let home = feilian_home();
+    let socket = home.join("feilian.sock");
+    let sandbox_ok = feilian_exec::sandbox_available();
+    let daemon_up = daemon_reachable(&socket).await;
+
+    println!("feilian_home: {}", home.display());
+    println!(
+        "sandbox:      {}",
+        if sandbox_ok {
+            "available"
+        } else {
+            "MISSING (turns will fail closed)"
+        }
+    );
+    println!(
+        "daemon:       {} ({})",
+        if daemon_up { "running" } else { "stopped" },
+        socket.display()
+    );
+
+    match feilian_config::resolve(&home, &CliOverrides::default()) {
+        Ok(cfg) => {
+            println!("profile:      {}", cfg.profile_name);
+            println!("provider:     {} ({:?})", cfg.provider, cfg.wire);
+            println!("model:        {} (ctx {})", cfg.model, cfg.context_window);
+            println!("approval:     {:?}", cfg.approval_mode);
+        }
+        Err(error) => {
+            println!("config:       error ({error})");
+        }
+    }
+    Ok(())
+}
+
+fn config_cmd(args: &[String]) -> Result<(), Box<dyn Error>> {
+    let home = feilian_home();
+    match args.first().map(String::as_str) {
+        Some("show") | None => {
+            let (provider, model) = feilian_config::resolve_display_settings(&home);
+            println!("home:     {}", home.display());
+            println!("config:   {}", home.join("config.toml").display());
+            println!("provider: {provider}");
+            println!("model:    {model}");
+            Ok(())
+        }
+        Some("set-secret") => {
+            let (Some(key), Some(val)) = (args.get(1), args.get(2)) else {
+                return Err("usage: feilian config set-secret <ENV_KEY> <VALUE>".into());
+            };
+            let target = feilian_config::secrets::store_secret(&home, key, val, true)?;
+            println!("saved {key} ({target:?})");
+            Ok(())
+        }
+        Some(other) => Err(format!("unknown config subcommand: {other}").into()),
     }
 }
 
@@ -302,44 +400,4 @@ async fn ensure_daemon() -> Result<(), Box<dyn Error>> {
         socket.display()
     )
     .into())
-}
-
-/// Load `secrets.env` from the Feilian home if the provider key is not already in
-/// the environment. Saves the user from exporting it in every terminal.
-fn load_local_secrets(home: &std::path::Path) {
-    if std::env::var_os("DEEPSEEK_API_KEY").is_some()
-        || std::env::var_os("OPENROUTER_API_KEY").is_some()
-    {
-        return;
-    }
-    let Ok(content) = std::fs::read_to_string(home.join("secrets.env")) else {
-        return;
-    };
-    for line in content.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let key = key.trim();
-        if std::env::var_os(key).is_some() {
-            continue;
-        }
-        // Safety: called once at startup, before any threads read the environment.
-        unsafe { std::env::set_var(key, value.trim()) };
-    }
-    eprintln!(
-        "loaded credentials from {}",
-        home.join("secrets.env").display()
-    );
-}
-
-fn feilian_home() -> std::path::PathBuf {
-    if let Ok(home) = std::env::var("FEILIAN_HOME") {
-        return std::path::PathBuf::from(home);
-    }
-    let base = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
-    std::path::PathBuf::from(base).join(".feilian")
 }

@@ -1,72 +1,140 @@
-//! HTTP transport for the `chat_completions` wire.
+//! HTTP transport for `chat_completions`, `responses`, and `anthropic_messages`.
 //!
-//! Kept intentionally thin: build the body, POST it, feed chunks to the
-//! decoder, forward events. All format knowledge lives in [`super::chat_completions`].
-//!
-//! This is the one part of the provider that no test covers yet, because it
-//! needs a live endpoint. It stays small so that stays cheap.
+//! Format details stay inside the wire modules; this module handles retries,
+//! header auth per wire, and forwarding decoded SSE events into the channel.
 
+use std::time::Duration;
+
+use feilian_config::WireKind;
 use tokio::sync::mpsc;
 
-use crate::chat_completions::{ChatStreamDecoder, request_body};
+use crate::anthropic::{self, AnthropicStreamDecoder};
+use crate::chat_completions::{self, ChatStreamDecoder};
+use crate::responses::{self, ResponsesStreamDecoder};
+use crate::retry::{is_retryable_status, parse_retry_after, retry_delay};
 use crate::types::{LlmRequest, ProviderEvent};
 use crate::{Provider, ProviderError, Result};
 
-pub struct ChatCompletionsClient {
+const DEFAULT_MAX_RETRIES: u32 = 3;
+const ANTHROPIC_VERSION: &str = "2023-06-01";
+
+/// Unified HTTP client speaking any supported [`WireKind`].
+#[derive(Clone)]
+pub struct ModelClient {
     client: reqwest::Client,
+    wire: WireKind,
     endpoint: String,
     api_key: String,
+    max_retries: u32,
 }
 
-impl ChatCompletionsClient {
-    /// `base_url` is the API root, for example `https://api.deepseek.com/v1`.
-    pub fn new(base_url: impl Into<String>, api_key: impl Into<String>) -> Self {
+impl ModelClient {
+    pub fn new(wire: WireKind, base_url: impl Into<String>, api_key: impl Into<String>) -> Self {
+        let base = base_url.into();
+        let trimmed = base.trim_end_matches('/');
+        let endpoint = match wire {
+            WireKind::ChatCompletions => format!("{trimmed}/chat/completions"),
+            WireKind::Responses => format!("{trimmed}/responses"),
+            WireKind::AnthropicMessages => {
+                if trimmed.ends_with("/v1") {
+                    format!("{trimmed}/messages")
+                } else {
+                    format!("{trimmed}/v1/messages")
+                }
+            }
+        };
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+
         Self {
-            client: reqwest::Client::new(),
-            endpoint: format!("{}/chat/completions", base_url.into().trim_end_matches('/')),
+            client,
+            wire,
+            endpoint,
             api_key: api_key.into(),
+            max_retries: DEFAULT_MAX_RETRIES,
+        }
+    }
+
+    pub fn with_max_retries(mut self, retries: u32) -> Self {
+        self.max_retries = retries;
+        self
+    }
+
+    async fn send_with_retry(&self, body: &serde_json::Value) -> Result<reqwest::Response> {
+        let mut attempt = 0;
+        loop {
+            let mut req = self.client.post(&self.endpoint).json(body);
+            req = match self.wire {
+                WireKind::AnthropicMessages => req
+                    .header("x-api-key", &self.api_key)
+                    .header("anthropic-version", ANTHROPIC_VERSION),
+                WireKind::ChatCompletions | WireKind::Responses => req.bearer_auth(&self.api_key),
+            };
+
+            let response = match req.send().await {
+                Ok(resp) => resp,
+                Err(error)
+                    if attempt < self.max_retries && (error.is_connect() || error.is_timeout()) =>
+                {
+                    tokio::time::sleep(retry_delay(attempt, None)).await;
+                    attempt += 1;
+                    continue;
+                }
+                Err(error) => return Err(ProviderError::Transport(error)),
+            };
+
+            let status = response.status();
+            if status.is_success() {
+                return Ok(response);
+            }
+
+            let status_code = status.as_u16();
+            if attempt < self.max_retries && is_retryable_status(status_code) {
+                let retry_after = parse_retry_after(
+                    response
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|v| v.to_str().ok()),
+                );
+                tokio::time::sleep(retry_delay(attempt, retry_after)).await;
+                attempt += 1;
+                continue;
+            }
+
+            let body = response.text().await.unwrap_or_default();
+            return Err(ProviderError::Http {
+                status: status_code,
+                body,
+            });
         }
     }
 }
 
-impl Provider for ChatCompletionsClient {
+impl Provider for ModelClient {
     async fn stream(
         &self,
         request: LlmRequest,
         events: mpsc::UnboundedSender<ProviderEvent>,
     ) -> Result<()> {
-        let response = self
-            .client
-            .post(&self.endpoint)
-            .bearer_auth(&self.api_key)
-            .json(&request_body(&request))
-            .send()
-            .await?;
+        let body = match self.wire {
+            WireKind::ChatCompletions => chat_completions::request_body(&request),
+            WireKind::Responses => responses::request_body(&request),
+            WireKind::AnthropicMessages => anthropic::request_body(&request),
+        };
 
-        let status = response.status();
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::Http {
-                status: status.as_u16(),
-                body,
-            });
-        }
-
-        let mut response = response;
-        let mut decoder = ChatStreamDecoder::new();
+        let mut response = self.send_with_retry(&body).await?;
+        let mut decoder = WireDecoder::new(self.wire);
 
         while let Some(chunk) = response.chunk().await? {
             let mut finished = false;
             for event in decoder.push(&chunk)? {
                 // `[DONE]` or a finish_reason means the answer is complete. Stop
-                // here instead of waiting for the server to close the body:
-                // providers may keep the connection open after the last frame,
-                // and a turn that never returns looks exactly like a hang.
+                // here instead of waiting for the server to close the body.
                 if matches!(event, ProviderEvent::Done { .. }) {
                     finished = true;
                 }
-                // A closed channel means the session was cancelled; stop reading
-                // rather than finishing a response nobody will consume.
                 events
                     .send(event)
                     .map_err(|_| ProviderError::ReceiverDropped)?;
@@ -77,5 +145,53 @@ impl Provider for ChatCompletionsClient {
         }
 
         Ok(())
+    }
+}
+
+enum WireDecoder {
+    Chat(ChatStreamDecoder),
+    Responses(ResponsesStreamDecoder),
+    Anthropic(AnthropicStreamDecoder),
+}
+
+impl WireDecoder {
+    fn new(wire: WireKind) -> Self {
+        match wire {
+            WireKind::ChatCompletions => Self::Chat(ChatStreamDecoder::new()),
+            WireKind::Responses => Self::Responses(ResponsesStreamDecoder::new()),
+            WireKind::AnthropicMessages => Self::Anthropic(AnthropicStreamDecoder::new()),
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) -> Result<Vec<ProviderEvent>> {
+        match self {
+            Self::Chat(decoder) => decoder.push(chunk),
+            Self::Responses(decoder) => decoder.push(chunk),
+            Self::Anthropic(decoder) => decoder.push(chunk),
+        }
+    }
+}
+
+/// Backward-compatible wrapper for `chat_completions`.
+pub struct ChatCompletionsClient(ModelClient);
+
+impl ChatCompletionsClient {
+    /// `base_url` is the API root, for example `https://api.deepseek.com/v1`.
+    pub fn new(base_url: impl Into<String>, api_key: impl Into<String>) -> Self {
+        Self(ModelClient::new(
+            WireKind::ChatCompletions,
+            base_url,
+            api_key,
+        ))
+    }
+}
+
+impl Provider for ChatCompletionsClient {
+    async fn stream(
+        &self,
+        request: LlmRequest,
+        events: mpsc::UnboundedSender<ProviderEvent>,
+    ) -> Result<()> {
+        self.0.stream(request, events).await
     }
 }

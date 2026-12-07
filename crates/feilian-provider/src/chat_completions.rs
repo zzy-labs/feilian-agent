@@ -11,11 +11,19 @@ use crate::types::{LlmRequest, Message, ProviderEvent};
 
 /// Serialize a request into the wire body.
 pub fn request_body(request: &LlmRequest) -> serde_json::Value {
-    let messages = request
-        .messages
-        .iter()
-        .map(message_to_wire)
-        .collect::<Vec<_>>();
+    let mut messages = Vec::new();
+    if !request.system_blocks.is_empty() {
+        let joined = request
+            .system_blocks
+            .iter()
+            .map(|b| b.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if !joined.is_empty() {
+            messages.push(json!({ "role": "system", "content": joined }));
+        }
+    }
+    messages.extend(request.messages.iter().map(message_to_wire));
 
     let tools = request
         .tools
@@ -140,6 +148,11 @@ impl ChatStreamDecoder {
                     .get("completion_tokens")
                     .and_then(serde_json::Value::as_u64)
                     .unwrap_or_default() as u32,
+                cache_read_tokens: usage
+                    .pointer("/prompt_tokens_details/cached_tokens")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or_default() as u32,
+                cache_creation_tokens: 0,
             });
         }
 
@@ -229,6 +242,7 @@ mod tests {
             }],
             temperature: Some(0.0),
             max_tokens: Some(1024),
+            ..LlmRequest::default()
         }
     }
 
@@ -326,7 +340,8 @@ data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arg
             event,
             ProviderEvent::Usage {
                 input_tokens: 12,
-                output_tokens: 34
+                output_tokens: 34,
+                ..
             }
         )));
     }
@@ -335,5 +350,29 @@ data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arg
     fn malformed_json_is_an_error_not_a_silent_skip() {
         let mut decoder = ChatStreamDecoder::new();
         assert!(decoder.push(b"data: {not json}\n").is_err());
+    }
+
+    #[test]
+    fn system_blocks_lead_even_when_history_starts_with_compaction_summary() {
+        let req = LlmRequest {
+            model: "deepseek-flash".to_owned(),
+            system_blocks: vec![crate::types::SystemBlock {
+                text: "STATIC-SYSTEM".to_owned(),
+                cacheable: true,
+            }],
+            messages: vec![
+                Message::System {
+                    content: "COMPACTION-SUMMARY".to_owned(),
+                },
+                Message::User {
+                    content: "next".to_owned(),
+                },
+            ],
+            ..LlmRequest::default()
+        };
+        let body = request_body(&req);
+        assert_eq!(body["messages"][0]["content"], "STATIC-SYSTEM");
+        assert_eq!(body["messages"][1]["content"], "COMPACTION-SUMMARY");
+        assert_eq!(body["messages"][2]["content"], "next");
     }
 }

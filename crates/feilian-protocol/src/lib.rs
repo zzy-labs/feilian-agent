@@ -111,6 +111,12 @@ pub struct TurnSummary {
     pub text: String,
     pub steps: usize,
     pub tools_run: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u32>,
 }
 
 /// A persisted message, as returned by `SessionMessages`.
@@ -156,6 +162,12 @@ pub enum ServerEvent {
         text: String,
         steps: usize,
         tools_run: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input_tokens: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_tokens: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_read_tokens: Option<u32>,
     },
     TurnFailed {
         message: String,

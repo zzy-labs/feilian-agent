@@ -1,0 +1,24 @@
+[package]
+name = "feilian-config"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# keyring 4.x splits the facade (`keyring`) from the core registry
+# (`keyring-core`) and the per-platform stores, so the store is chosen here.
+keyring-core = "1"
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+linux-keyutils-keyring-store = "1"

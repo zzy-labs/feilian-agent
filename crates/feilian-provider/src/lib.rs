@@ -8,13 +8,17 @@
 //! `Stream`. That keeps the crate free of a futures dependency, and the daemon
 //! forwards these events to clients anyway.
 
+pub mod anthropic;
 pub mod chat_completions;
+pub mod responses;
+mod retry;
 mod types;
 
 mod transport;
 
-pub use transport::ChatCompletionsClient;
-pub use types::{LlmRequest, Message, ProviderEvent, ToolCall, ToolDefinition};
+pub use feilian_config::WireKind;
+pub use transport::{ChatCompletionsClient, ModelClient};
+pub use types::{LlmRequest, Message, ProviderEvent, SystemBlock, ToolCall, ToolDefinition};
 
 use tokio::sync::mpsc;
 
@@ -22,6 +26,8 @@ use tokio::sync::mpsc;
 pub enum ProviderError {
     #[error("provider returned HTTP {status}")]
     Http { status: u16, body: String },
+    #[error("provider stream error: {0}")]
+    Api(String),
     #[error("transport error")]
     Transport(#[from] reqwest::Error),
     #[error("failed to decode the response stream")]

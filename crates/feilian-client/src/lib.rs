@@ -256,13 +256,5 @@ impl Client {
 
 /// Socket path used when the caller does not name one.
 pub fn default_socket() -> PathBuf {
-    home().join("feilian.sock")
-}
-
-fn home() -> PathBuf {
-    if let Ok(home) = std::env::var("FEILIAN_HOME") {
-        return PathBuf::from(home);
-    }
-    let base = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
-    PathBuf::from(base).join(".feilian")
+    feilian_config::feilian_home().join("feilian.sock")
 }

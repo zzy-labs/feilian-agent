@@ -15,6 +15,8 @@ path = "src/main.rs"
 
 [dependencies]
 feilian-client.workspace = true
+feilian-config.workspace = true
+feilian-exec.workspace = true
 feilian-gateway.workspace = true
 feilian-prompts.workspace = true
 feilian-skills.workspace = true

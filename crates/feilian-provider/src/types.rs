@@ -2,6 +2,13 @@
 
 use serde::{Deserialize, Serialize};
 
+/// A block of the system prompt, preserving whether it is static across turns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemBlock {
+    pub text: String,
+    pub cacheable: bool,
+}
+
 /// A message in the conversation.
 ///
 /// The shape mirrors what every supported wire needs, not any single vendor's
@@ -46,13 +53,19 @@ pub struct ToolDefinition {
     pub parameters: serde_json::Value,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct LlmRequest {
     pub model: String,
     pub messages: Vec<Message>,
+    /// Optional structured system prompt sections; when non-empty, wires that
+    /// support prefix breakpoints (Anthropic) place `cache_control` on
+    /// cacheable blocks instead of sending a flat string.
+    pub system_blocks: Vec<SystemBlock>,
     pub tools: Vec<ToolDefinition>,
     pub temperature: Option<f32>,
     pub max_tokens: Option<u32>,
+    /// Session-stable key for providers that route prefix caches by key.
+    pub prompt_cache_key: Option<String>,
 }
 
 /// What a provider emits while streaming.
@@ -70,6 +83,8 @@ pub enum ProviderEvent {
     Usage {
         input_tokens: u32,
         output_tokens: u32,
+        cache_read_tokens: u32,
+        cache_creation_tokens: u32,
     },
     Done {
         finish_reason: Option<String>,
