@@ -6,7 +6,7 @@
 //! we refuse to run rather than fall back to an unsandboxed process.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::{ExecError, ExecRequest, SandboxedCommand};
 
@@ -16,36 +16,28 @@ pub(crate) fn wrap(request: &ExecRequest) -> Result<SandboxedCommand, ExecError>
     let cwd = std::fs::canonicalize(&request.cwd).unwrap_or_else(|_| request.cwd.clone());
 
     let mut args: Vec<OsString> = Vec::with_capacity(request.args.len() + 24);
-    let mut push = |arg: &str| args.push(OsString::from(arg));
-    let mut push_path = |path: &Path| args.push(path.as_os_str().to_owned());
 
     // Read-only root first, then the writable overrides on top of it. Order
     // matters: later mounts win.
-    push("--ro-bind");
-    push("/");
-    push("/");
-    push("--dev");
-    push("/dev");
-    push("--proc");
-    push("/proc");
-    push("--tmpfs");
-    push("/tmp");
-    push("--bind");
-    push_path(&workspace);
-    push_path(&workspace);
-
-    push("--unshare-net");
-    push("--unshare-pid");
-    push("--die-with-parent");
-    push("--new-session");
-    push("--chdir");
-    push_path(&cwd);
-
-    push("--");
-    push(&request.program);
-    for arg in &request.args {
-        args.push(OsString::from(arg));
+    for flag in ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"] {
+        args.push(flag.into());
     }
+    args.push("--bind".into());
+    args.push(workspace.clone().into_os_string());
+    args.push(workspace.into_os_string());
+    for flag in [
+        "--unshare-net",
+        "--unshare-pid",
+        "--die-with-parent",
+        "--new-session",
+    ] {
+        args.push(flag.into());
+    }
+    args.push("--chdir".into());
+    args.push(cwd.into_os_string());
+    args.push("--".into());
+    args.push(request.program.as_str().into());
+    args.extend(request.args.iter().map(OsString::from));
 
     Ok(SandboxedCommand {
         program: bwrap,

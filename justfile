@@ -35,6 +35,11 @@ clippy *args:
 fix *args:
     cargo clippy --fix --allow-dirty --workspace --all-targets {{args}}
 
+# Cross-check the Linux code path from macOS. Catches cfg(target_os) breakage
+# that the local build cannot see. Needs `rustup target add x86_64-unknown-linux-gnu`.
+check-linux:
+    cargo clippy --target x86_64-unknown-linux-gnu --workspace --all-targets -- -D warnings
+
 # Tests (nextest preferred)
 test *args:
     cargo nextest run --no-fail-fast {{args}}
