@@ -509,7 +509,7 @@ async fn injects_post_crash_issue_prompt_once_on_next_top_level_turn() {
             session_id: sid.clone(),
             prompt: prompt.to_owned(),
         })
-        .expect("ser");
+        .expect("serialize");
         line.push('\n');
         write_half.write_all(line.as_bytes()).await.expect("req");
         loop {
