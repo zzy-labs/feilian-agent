@@ -6,6 +6,10 @@ on:
   pull_request: {}
   push:
     branches: [main]
+  # Pushes occasionally do not create a run (observed twice on this repository;
+  # the remote and the workflow file both looked correct). Without a manual entry
+  # there is no way to get CI back for a commit that already landed.
+  workflow_dispatch:
 
 jobs:
   # Keep reusable workflow calls alphabetized. The `required` job below is the
