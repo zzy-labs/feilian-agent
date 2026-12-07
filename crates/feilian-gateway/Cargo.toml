@@ -10,6 +10,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+feilian-approval.workspace = true
 feilian-core.workspace = true
 feilian-protocol.workspace = true
 feilian-provider.workspace = true

@@ -41,6 +41,12 @@ pub enum Request {
         session_id: String,
         from_seq: i64,
     },
+    /// Answer a pending approval request. Sent on the control connection, since
+    /// the turn connection is blocked waiting for this answer.
+    ApprovalRespond {
+        id: u64,
+        approved: bool,
+    },
     /// Stop the turn currently running on this session.
     ///
     /// Sent on a second connection: the connection that started the turn is
@@ -71,6 +77,8 @@ pub enum Response {
     },
     /// The interrupt was delivered to a running turn.
     Interrupted,
+    /// The approval answer was recorded.
+    ApprovalRecorded,
     Error {
         message: String,
     },
@@ -132,6 +140,12 @@ pub enum ServerEvent {
     },
     /// The user stopped the turn before it finished.
     TurnCancelled,
+    /// A tool call needs a yes/no before it runs.
+    ApprovalRequested {
+        id: u64,
+        tool: String,
+        preview: String,
+    },
     #[serde(other)]
     Unknown,
 }

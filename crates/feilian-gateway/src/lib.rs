@@ -12,7 +12,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use feilian_core::{Agent, TurnEvent};
+use feilian_approval::{Decision, Policy};
+use feilian_core::{Agent, ApprovalDecision, ApprovalRequest, Approver, TurnEvent};
 use feilian_protocol::{
     PROTOCOL_VERSION, Request, Response, ServerEvent, SessionInfo, TurnSummary,
 };
@@ -88,6 +89,95 @@ impl ModelConfig {
     }
 }
 
+/// Pending approval requests, keyed by id.
+///
+/// Lives outside [`Gateway`] so the approver handed to the turn loop can reach
+/// it without holding a reference to the whole daemon.
+#[derive(Default)]
+pub struct ApprovalRegistry {
+    pending: std::sync::Mutex<HashMap<u64, tokio::sync::oneshot::Sender<bool>>>,
+    next_id: std::sync::atomic::AtomicU64,
+}
+
+impl ApprovalRegistry {
+    fn register(&self) -> (u64, tokio::sync::oneshot::Receiver<bool>) {
+        let id = self
+            .next_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.insert(id, sender);
+        }
+        (id, receiver)
+    }
+
+    fn resolve(&self, id: u64, approved: bool) -> bool {
+        let sender = self
+            .pending
+            .lock()
+            .ok()
+            .and_then(|mut pending| pending.remove(&id));
+        match sender {
+            Some(sender) => sender.send(approved).is_ok(),
+            None => false,
+        }
+    }
+}
+
+/// Turns a tool call into an allow/deny by layering policy, a human, and
+/// (later) an optional reviewer. Everything ambiguous fails closed.
+struct ClientApprover {
+    policy: Policy,
+    approvals: Arc<ApprovalRegistry>,
+    writer: mpsc::UnboundedSender<String>,
+}
+
+impl Approver for ClientApprover {
+    fn review<'a>(
+        &'a self,
+        request: ApprovalRequest<'a>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ApprovalDecision> + Send + 'a>> {
+        Box::pin(async move {
+            match self.policy.evaluate(request.tool, request.arguments) {
+                Decision::Allow => ApprovalDecision::Allow,
+                Decision::Deny(reason) => ApprovalDecision::Deny(reason),
+                Decision::Review => {
+                    let (id, receiver) = self.approvals.register();
+                    let preview = preview_of(request.tool, request.arguments);
+                    write_json(
+                        &self.writer,
+                        &ServerEvent::ApprovalRequested {
+                            id,
+                            tool: request.tool.to_owned(),
+                            preview,
+                        },
+                    );
+
+                    // No answer is not consent. A closed channel means the
+                    // client vanished, which is the unattended-session case.
+                    match tokio::time::timeout(std::time::Duration::from_secs(120), receiver).await
+                    {
+                        Ok(Ok(true)) => ApprovalDecision::Allow,
+                        Ok(Ok(false)) => ApprovalDecision::Deny("the user declined".to_owned()),
+                        Ok(Err(_)) => ApprovalDecision::Deny("the client disconnected".to_owned()),
+                        Err(_) => ApprovalDecision::Deny(
+                            "approval timed out; denied by default".to_owned(),
+                        ),
+                    }
+                }
+            }
+        })
+    }
+}
+
+fn preview_of(tool: &str, arguments: &serde_json::Value) -> String {
+    arguments
+        .get("command")
+        .and_then(serde_json::Value::as_str)
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| format!("{tool} {arguments}"))
+}
+
 pub struct Gateway {
     store: Arc<Store>,
     model: ModelConfig,
@@ -95,6 +185,7 @@ pub struct Gateway {
     /// In-flight turns, keyed by session. The notify handle is how a second
     /// connection stops one; its presence also rejects a concurrent turn.
     running: std::sync::Mutex<HashMap<String, Arc<Notify>>>,
+    approvals: Arc<ApprovalRegistry>,
 }
 
 impl Gateway {
@@ -104,6 +195,7 @@ impl Gateway {
             model,
             workspace: workspace.into(),
             running: std::sync::Mutex::new(HashMap::new()),
+            approvals: Arc::new(ApprovalRegistry::default()),
         }
     }
 
@@ -261,6 +353,20 @@ impl Gateway {
                 self.run_turn(&session_id, &prompt, writer).await?
             }
 
+            Request::ApprovalRespond { id, approved } => {
+                let recorded = self.approvals.resolve(id, approved);
+                if recorded {
+                    write_json(writer, &Response::ApprovalRecorded);
+                } else {
+                    write_json(
+                        writer,
+                        &Response::Error {
+                            message: format!("no pending approval with id {id}"),
+                        },
+                    );
+                }
+            }
+
             Request::TurnInterrupt { session_id } => {
                 if self.interrupt(&session_id) {
                     write_json(writer, &Response::Interrupted);
@@ -314,7 +420,12 @@ impl Gateway {
             Arc::clone(&self.store),
             self.workspace.clone(),
             self.model.model.clone(),
-        );
+        )
+        .with_approver(Arc::new(ClientApprover {
+            policy: Policy::new(),
+            approvals: Arc::clone(&self.approvals),
+            writer: writer.clone(),
+        }));
 
         let (tx, mut rx) = mpsc::unbounded_channel::<ServerEvent>();
         let sink = move |event: TurnEvent<'_>| {

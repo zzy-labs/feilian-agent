@@ -7,7 +7,9 @@
 //! Tool-call assembly happens here, not in the provider: the provider reports
 //! deltas, and exactly one place turns them into calls.
 
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use feilian_provider::{
@@ -32,6 +34,42 @@ pub enum TurnError {
 }
 
 pub type Result<T> = std::result::Result<T, TurnError>;
+
+/// A tool call awaiting permission.
+pub struct ApprovalRequest<'a> {
+    pub tool: &'a str,
+    pub arguments: &'a serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalDecision {
+    Allow,
+    Deny(String),
+}
+
+/// Decides whether a tool call may run.
+///
+/// Implementations must fail closed: an error, a timeout, or a missing user all
+/// mean `Deny`. The daemon's implementation layers policy, optional review, and
+/// a human prompt behind this interface.
+pub trait Approver: Send + Sync {
+    fn review<'a>(
+        &'a self,
+        request: ApprovalRequest<'a>,
+    ) -> Pin<Box<dyn Future<Output = ApprovalDecision> + Send + 'a>>;
+}
+
+/// Approved everything. Used by tests and by callers that run without a session.
+pub struct AllowAll;
+
+impl Approver for AllowAll {
+    fn review<'a>(
+        &'a self,
+        _request: ApprovalRequest<'a>,
+    ) -> Pin<Box<dyn Future<Output = ApprovalDecision> + Send + 'a>> {
+        Box::pin(async { ApprovalDecision::Allow })
+    }
+}
 
 /// Something that happened during a turn, reported as it happens.
 ///
@@ -61,6 +99,7 @@ pub struct Agent<P: Provider> {
     workspace: PathBuf,
     model: String,
     max_steps: usize,
+    approver: Arc<dyn Approver>,
 }
 
 impl<P: Provider> Agent<P> {
@@ -78,7 +117,15 @@ impl<P: Provider> Agent<P> {
             workspace: workspace.into(),
             model: model.into(),
             max_steps: 20,
+            approver: Arc::new(AllowAll),
         }
+    }
+
+    /// Replace the approval hook. Defaults to allowing everything, which is only
+    /// appropriate for tests and for callers that already gate the session.
+    pub fn with_approver(mut self, approver: Arc<dyn Approver>) -> Self {
+        self.approver = approver;
+        self
     }
 
     pub fn with_max_steps(mut self, max_steps: usize) -> Self {
@@ -196,7 +243,7 @@ impl<P: Provider> Agent<P> {
     }
 
     async fn run_tool(&self, call: &ToolCall) -> ToolOutput {
-        let arguments = match serde_json::from_str(&call.arguments) {
+        let arguments: serde_json::Value = match serde_json::from_str(&call.arguments) {
             Ok(arguments) => arguments,
             Err(error) => {
                 return ToolOutput::error(format!(
@@ -205,6 +252,22 @@ impl<P: Provider> Agent<P> {
                 ));
             }
         };
+
+        // Approval happens before the tool runs, not after: a tool that has
+        // already executed cannot be un-executed by a later check.
+        match self
+            .approver
+            .review(ApprovalRequest {
+                tool: &call.name,
+                arguments: &arguments,
+            })
+            .await
+        {
+            ApprovalDecision::Allow => {}
+            ApprovalDecision::Deny(reason) => {
+                return ToolOutput::error(format!("blocked: {reason}"));
+            }
+        }
 
         let ctx = ToolContext {
             workspace: self.workspace.clone(),

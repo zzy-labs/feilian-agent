@@ -283,6 +283,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
+name = "feilian-approval"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "feilian-cli"
 version = "0.1.0"
 dependencies = [
@@ -328,6 +335,7 @@ dependencies = [
 name = "feilian-gateway"
 version = "0.1.0"
 dependencies = [
+ "feilian-approval",
  "feilian-core",
  "feilian-protocol",
  "feilian-provider",

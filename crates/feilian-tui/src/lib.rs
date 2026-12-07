@@ -31,6 +31,14 @@ pub enum Phase {
 }
 
 /// Everything the UI needs to draw itself.
+/// A tool call waiting for the user's yes/no.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingApproval {
+    pub id: u64,
+    pub tool: String,
+    pub preview: String,
+}
+
 #[derive(Debug, Default)]
 pub struct AppState {
     pub entries: Vec<Entry>,
@@ -39,6 +47,8 @@ pub struct AppState {
     /// Text of the assistant message currently streaming in.
     pub streaming: String,
     pub should_quit: bool,
+    /// Set while a tool call needs the user's answer.
+    pub pending_approval: Option<PendingApproval>,
 }
 
 impl AppState {
@@ -61,6 +71,15 @@ impl AppState {
 
     pub fn push_status(&mut self, text: impl Into<String>) {
         self.entries.push(Entry::Status(text.into()));
+    }
+
+    pub fn request_approval(&mut self, pending: PendingApproval) {
+        self.pending_approval = Some(pending);
+    }
+
+    /// Take the pending approval, if any; used when answering it.
+    pub fn take_approval(&mut self) -> Option<PendingApproval> {
+        self.pending_approval.take()
     }
 
     pub fn push_error(&mut self, text: impl Into<String>) {
@@ -201,6 +220,28 @@ async fn event_loop(
                     KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                         state.should_quit = true;
                     }
+                    KeyCode::Char('y') | KeyCode::Char('Y') if state.pending_approval.is_some() => {
+                        if let Some(pending) = state.take_approval() {
+                            state.push_status(format!("approved {}", pending.tool));
+                            let session = session_id.to_owned();
+                            tokio::spawn(async move {
+                                if let Ok(mut control) = Client::connect_default().await {
+                                    let _ = control.respond_approval(pending.id, true).await;
+                                }
+                                let _ = session;
+                            });
+                        }
+                    }
+                    KeyCode::Char('n') | KeyCode::Char('N') if state.pending_approval.is_some() => {
+                        if let Some(pending) = state.take_approval() {
+                            state.push_status(format!("denied {}", pending.tool));
+                            tokio::spawn(async move {
+                                if let Ok(mut control) = Client::connect_default().await {
+                                    let _ = control.respond_approval(pending.id, false).await;
+                                }
+                            });
+                        }
+                    }
                     KeyCode::Enter => {
                         if state.phase == Phase::Idle
                             && let Some(prompt) = state.take_submission()
@@ -246,6 +287,9 @@ async fn event_loop(
                         state.push_error(message);
                         state.phase = Phase::Idle;
                     }
+                    ServerEvent::ApprovalRequested { id, tool, preview } => {
+                        state.request_approval(PendingApproval { id, tool, preview });
+                    }
                     ServerEvent::TurnCancelled => {
                         state.finish_streaming();
                         state.push_status("cancelled");
@@ -285,6 +329,14 @@ async fn event_loop(
     }
 }
 
+fn truncate_preview(preview: &str) -> String {
+    let single_line = preview.replace('\n', " ");
+    match single_line.char_indices().nth(80) {
+        Some((cut, _)) => format!("{}…", &single_line[..cut]),
+        None => single_line,
+    }
+}
+
 fn draw(frame: &mut Frame, state: &AppState) {
     let areas = Layout::vertical([
         Constraint::Min(3),
@@ -302,9 +354,17 @@ fn draw(frame: &mut Frame, state: &AppState) {
         .block(Block::default().borders(Borders::ALL).title("prompt"));
     frame.render_widget(input, areas[1]);
 
-    let hint = match state.phase {
-        Phase::Idle => "enter: send   ctrl-j: newline   esc: quit",
-        Phase::Running => "working…   esc: quit",
+    let hint = if let Some(pending) = &state.pending_approval {
+        format!(
+            "approve {}?  y / n    ({})",
+            pending.tool,
+            truncate_preview(&pending.preview)
+        )
+    } else {
+        match state.phase {
+            Phase::Idle => "enter: send   ctrl-j: newline   esc: quit".to_owned(),
+            Phase::Running => "working…   ctrl-c: interrupt   esc: quit".to_owned(),
+        }
     };
     frame.render_widget(Paragraph::new(hint), areas[2]);
 }

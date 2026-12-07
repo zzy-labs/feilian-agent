@@ -165,6 +165,20 @@ impl Client {
         }
     }
 
+    /// Answer a pending approval request.
+    ///
+    /// Like `interrupt`, this travels on the control connection: the turn
+    /// connection is blocked waiting for exactly this answer.
+    pub async fn respond_approval(&mut self, id: u64, approved: bool) -> Result<()> {
+        match self.call(Request::ApprovalRespond { id, approved }).await? {
+            Response::ApprovalRecorded => Ok(()),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
     /// Stop the turn running on `session_id`.
     ///
     /// Must be sent on its own connection: the connection carrying the turn is
