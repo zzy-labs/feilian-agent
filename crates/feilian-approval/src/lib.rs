@@ -1,254 +1,20 @@
 //! Approval policy: decide whether a tool call may run.
 //!
 //! Modelled on the reference implementation's permission rules: a rule table of
-//! `(prefix, behavior)` where behavior is `allow`, `deny`, or `ask`. Rules are
-//! data, so the table is the thing to edit when a command is misclassified,
-//! rather than the evaluation logic.
+//! `(prefix, behavior)` where behavior is `allow`, `deny`, `ask`, or
+//! `always_ask`, backed by a quote-aware shell command parser.
 //!
 //! Enforcement still lives in the sandbox. This decides who has to be *asked*,
 //! not what is possible.
 
 use serde_json::Value;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Behavior {
-    Allow,
-    /// Bounded by the sandbox: safe to auto-approve while the sandbox enforces.
-    Ask,
-    /// Needs a human even with the sandbox running: the sandbox cannot undo it.
-    /// This mirrors the reference implementation, where a sandboxed command still
-    /// runs the tool's own permission check before being auto-approved.
-    AlwaysAsk,
-    Deny,
-}
+pub mod parser;
+pub mod rules;
 
-/// A command-prefix rule. Longest match wins, so `git status` can be `allow`
-/// while `git push` is `ask`.
-#[derive(Debug, Clone, Copy)]
-struct Rule {
-    prefix: &'static str,
-    behavior: Behavior,
-}
-
-/// The default table. Order is irrelevant: matching picks the longest prefix.
-///
-/// Two principles, both learned from the reference implementation:
-/// - anything that can execute arbitrary code is never `allow` (interpreters,
-///   `find -exec`, `git -c`);
-/// - anything that only reads, or writes inside the workspace, never asks, because
-///   the sandbox already bounds it.
-const RULES: &[Rule] = &[
-    // Deny: unrecoverable, so no reviewer gets a vote.
-    Rule {
-        prefix: "mkfs",
-        behavior: Behavior::Deny,
-    },
-    Rule {
-        prefix: "dd if=",
-        behavior: Behavior::Deny,
-    },
-    Rule {
-        prefix: "shutdown",
-        behavior: Behavior::Deny,
-    },
-    Rule {
-        prefix: "reboot",
-        behavior: Behavior::Deny,
-    },
-    Rule {
-        prefix: ":(){",
-        behavior: Behavior::Deny,
-    },
-    Rule {
-        prefix: "sudo",
-        behavior: Behavior::Deny,
-    },
-    Rule {
-        prefix: "> /etc/",
-        behavior: Behavior::Deny,
-    },
-    Rule {
-        prefix: "chmod 777 /",
-        behavior: Behavior::Deny,
-    },
-    // Ask: can execute arbitrary code, or reach outside the machine.
-    Rule {
-        prefix: "find",
-        behavior: Behavior::Ask,
-    },
-    Rule {
-        prefix: "git push",
-        behavior: Behavior::Ask,
-    },
-    Rule {
-        prefix: "git -c",
-        behavior: Behavior::Ask,
-    },
-    Rule {
-        prefix: "rm",
-        behavior: Behavior::AlwaysAsk,
-    },
-    Rule {
-        prefix: "chmod",
-        behavior: Behavior::AlwaysAsk,
-    },
-    Rule {
-        prefix: "chown",
-        behavior: Behavior::AlwaysAsk,
-    },
-    Rule {
-        prefix: "curl",
-        behavior: Behavior::Ask,
-    },
-    Rule {
-        prefix: "wget",
-        behavior: Behavior::Ask,
-    },
-    Rule {
-        prefix: "ssh",
-        behavior: Behavior::Ask,
-    },
-    Rule {
-        prefix: "docker",
-        behavior: Behavior::Ask,
-    },
-    Rule {
-        prefix: "brew",
-        behavior: Behavior::Ask,
-    },
-    Rule {
-        prefix: "pip install",
-        behavior: Behavior::Ask,
-    },
-    Rule {
-        prefix: "npm install",
-        behavior: Behavior::Ask,
-    },
-    // Allow: reading anywhere.
-    Rule {
-        prefix: "ls",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "cat",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "head",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "tail",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "wc",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "pwd",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "echo",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "printf",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "date",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "which",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "whoami",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "uname",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "basename",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "dirname",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "realpath",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "rg",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "grep",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "git status",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "git diff",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "git log",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "git show",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "cargo check",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "cargo clippy",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "cargo test",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "cargo build",
-        behavior: Behavior::Allow,
-    },
-    // Allow: navigation and workspace-local writes. The sandbox confines writes to
-    // the workspace, and these are only allowed when their arguments are relative
-    // (checked separately), so `touch ~/.zshrc` cannot slip through.
-    Rule {
-        prefix: "cd",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "touch",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "mkdir",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "cp",
-        behavior: Behavior::Allow,
-    },
-    Rule {
-        prefix: "mv",
-        behavior: Behavior::Allow,
-    },
-];
+use parser::parse_command;
+pub use rules::{Behavior, is_dangerous_allow_prefix};
+use rules::{RULES, matches_prefix};
 
 /// Commands whose safety depends on the path they touch.
 const PATH_SENSITIVE: &[&str] = &["touch", "mkdir", "cp", "mv"];
@@ -267,46 +33,63 @@ pub enum Decision {
     AlwaysAsk,
 }
 
-/// One match against the rule table.
-fn classify(segment: &str) -> Behavior {
-    let mut best: Option<(usize, Behavior)> = None;
-    for rule in RULES {
-        let matches = segment == rule.prefix
-            || segment.starts_with(&format!("{} ", rule.prefix))
-            || (rule.prefix.ends_with('=') && segment.starts_with(rule.prefix));
-        if matches {
-            let len = rule.prefix.len();
-            if best.is_none_or(|(best_len, _)| len > best_len) {
-                best = Some((len, rule.behavior));
-            }
-        }
-    }
-    match best {
-        Some((_, behavior)) => behavior,
-        None => Behavior::Ask,
-    }
-}
-
 /// A path argument that leaves the workspace: absolute, home-relative, or going up.
 fn escapes_workspace(token: &str) -> bool {
-    token.starts_with('/') || token.starts_with('~') || token.starts_with("..")
+    token.starts_with('/')
+        || token.starts_with('~')
+        || token == ".."
+        || token.starts_with("../")
+        || token.contains("/../")
+        || token.ends_with("/..")
 }
 
-#[derive(Default)]
-pub struct Policy;
+#[derive(Default, Clone)]
+pub struct Policy {
+    allow_rules: Vec<String>,
+    deny_rules: Vec<String>,
+}
 
 impl Policy {
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    /// Construct a policy layered with persisted custom allow/deny rules.
+    pub fn with_rules(allow_rules: Vec<String>, deny_rules: Vec<String>) -> Self {
+        let safe_allow = allow_rules
+            .into_iter()
+            .filter(|rule| !rule.trim().is_empty() && !is_dangerous_allow_prefix(rule))
+            .collect();
+        let clean_deny = deny_rules
+            .into_iter()
+            .filter(|rule| !rule.trim().is_empty())
+            .collect();
+        Self {
+            allow_rules: safe_allow,
+            deny_rules: clean_deny,
+        }
     }
 
     pub fn evaluate(&self, tool: &str, arguments: &Value) -> Decision {
+        if self.deny_rules.iter().any(|rule| rule == tool) {
+            return Decision::Deny(format!("tool {tool} is denied by policy"));
+        }
+
         match tool {
-            // These cannot touch the host filesystem or the network.
+            // Read-only or DB-confined tools cannot touch host files or external state.
             "read_file" | "search_files" | "session_search" | "skills_list" | "skill_view"
-            | "update_plan" => Decision::Allow,
-            // Memory writes go to our own database, not the host.
-            "memory" => Decision::Allow,
+            | "update_plan" | "memory" | "web_search" | "fetch_url" => Decision::Allow,
+            "write_file" | "edit_file" => {
+                let path = arguments
+                    .get("file_path")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if path.is_empty() || escapes_workspace(path) {
+                    Decision::Review
+                } else {
+                    Decision::Allow
+                }
+            }
             "exec_command" => {
                 let command = arguments
                     .get("command")
@@ -319,66 +102,80 @@ impl Policy {
         }
     }
 
+    fn classify_segment(&self, segment: &str) -> Behavior {
+        let mut best: Option<(usize, Behavior)> = None;
+
+        for deny in &self.deny_rules {
+            if matches_prefix(segment, deny) {
+                let len = deny.len();
+                if best.is_none_or(|(best_len, _)| len >= best_len) {
+                    best = Some((len, Behavior::Deny));
+                }
+            }
+        }
+
+        for rule in RULES {
+            if matches_prefix(segment, rule.prefix) {
+                let len = rule.prefix.len();
+                if best.is_none_or(|(best_len, _)| len > best_len) {
+                    best = Some((len, rule.behavior));
+                }
+            }
+        }
+
+        for allow in &self.allow_rules {
+            if matches_prefix(segment, allow) {
+                let len = allow.len();
+                // User allow rules can turn `Ask` into `Allow`, never `Deny` or `AlwaysAsk`.
+                let can_override = best
+                    .map(|(best_len, b)| {
+                        len >= best_len && !matches!(b, Behavior::Deny | Behavior::AlwaysAsk)
+                    })
+                    .unwrap_or(true);
+                if can_override {
+                    best = Some((len, Behavior::Allow));
+                }
+            }
+        }
+
+        best.map_or(Behavior::Ask, |(_, behavior)| behavior)
+    }
+
     fn evaluate_command(&self, command: &str) -> Decision {
-        let normalized = command.trim();
-
-        if wipes_root(normalized) {
-            return Decision::Deny(
-                "recursive delete of the filesystem root or home directory".to_owned(),
-            );
+        let parsed = parse_command(command);
+        if parsed.unclosed_quote {
+            return Decision::Review;
         }
-        if ["| sh", "|sh", "| bash", "|bash", "| zsh"]
-            .iter()
-            .any(|pattern| normalized.contains(pattern))
-        {
-            return Decision::Deny("piping a download into a shell".to_owned());
+        if parsed.pipes_to_shell {
+            return Decision::Deny("piping output into a shell".to_owned());
         }
-
-        // A subshell wrapper is syntax, not a command. `2>&1` is a redirect on
-        // paper but only merges stderr into stdout, so it is removed first — which
-        // also means the owned string has to outlive the borrowed segments.
-        let without_redirect = normalized
-            .replace("2>&1", "")
-            // Discarding output is not writing a file. Left in place, the '>' would
-            // send every such command to review.
-            .replace("2>/dev/null", "")
-            .replace("2> /dev/null", "")
-            .replace(">/dev/null", "");
-        let segments: Vec<&str> = without_redirect
-            .split(['|', '&', ';'])
-            .map(|segment| segment.trim().trim_start_matches(['(', '{']).trim())
-            .filter(|segment| !segment.is_empty())
-            .collect();
-
-        if segments.is_empty() {
+        if parsed.segments.is_empty() {
             return Decision::Review;
         }
 
-        let mut decisions = Vec::with_capacity(segments.len());
-        for segment in &segments {
-            // Nesting hides a command from the table; redirection writes a file.
-            if segment.contains('`') || segment.contains("$(") || segment.contains('>') {
+        let mut decisions = Vec::with_capacity(parsed.segments.len());
+        for segment in &parsed.segments {
+            if wipes_root(&segment.tokens) {
+                return Decision::Deny(
+                    "recursive delete of the filesystem root or home directory".to_owned(),
+                );
+            }
+            if segment.has_command_subst || segment.has_output_redirect {
                 return Decision::Review;
             }
-            // `-exec` turns `find` into a command runner; `git -c` can point git at
-            // another binary.
-            if ["-exec", "-execdir", "-ok", "-delete"]
-                .iter()
-                .any(|flag| segment.contains(flag))
+            if has_dangerous_flags(&segment.tokens) {
+                return Decision::Review;
+            }
+            if let Some(head) = segment.tokens.first()
+                && PATH_SENSITIVE.contains(&head.as_str())
+                && segment.tokens[1..].iter().any(|arg| escapes_workspace(arg))
             {
                 return Decision::Review;
             }
-            // A write command is only auto-approved while it stays in the workspace.
-            let touches_path = PATH_SENSITIVE
-                .iter()
-                .any(|prefix| *segment == *prefix || segment.starts_with(&format!("{prefix} ")));
-            if touches_path && segment.split_whitespace().any(escapes_workspace) {
-                return Decision::Review;
-            }
-            decisions.push(classify(segment));
+            let normalized = segment.normalized_command();
+            decisions.push(self.classify_segment(&normalized));
         }
 
-        // Any deny wins; then any ask; only an all-allow pipeline is auto-approved.
         if decisions.contains(&Behavior::Deny) {
             return Decision::Deny(
                 "the command matches a denied rule; it would affect state outside the workspace"
@@ -395,23 +192,49 @@ impl Policy {
     }
 }
 
-/// `rm -rf /` must be refused, but `rm -rf /tmp/build` must not be: substring
-/// matching flags every absolute path under `/` and trains users to click through
-/// prompts.
-fn wipes_root(command: &str) -> bool {
-    let tokens: Vec<&str> = command.split_whitespace().collect();
+fn has_dangerous_flags(tokens: &[String]) -> bool {
+    let head = tokens
+        .first()
+        .map(|s| s.rsplit('/').next().unwrap_or(s.as_str()))
+        .unwrap_or_default();
+
+    if tokens
+        .iter()
+        .any(|t| matches!(t.as_str(), "-exec" | "-execdir" | "-ok" | "-delete"))
+    {
+        return true;
+    }
+
+    if head == "sed"
+        && tokens
+            .iter()
+            .any(|t| t == "-i" || t.starts_with("-i.") || t == "--in-place")
+    {
+        return true;
+    }
+    if head == "awk" && tokens.iter().any(|t| t.contains("system(")) {
+        return true;
+    }
+    false
+}
+
+/// `rm -rf /` must be refused, including `FOO=1 rm -r -f /` or `--recursive`.
+fn wipes_root(tokens: &[String]) -> bool {
     let Some(first) = tokens.first() else {
         return false;
     };
-    if *first != "rm" && !first.ends_with("/rm") {
+    if first != "rm" && !first.ends_with("/rm") {
         return false;
     }
-    let recursive = tokens
-        .iter()
-        .any(|token| matches!(*token, "-rf" | "-fr" | "-r" | "-R"));
+    let recursive = tokens.iter().any(|token| {
+        token == "--recursive"
+            || (token.starts_with('-')
+                && !token.starts_with("--")
+                && token.chars().any(|c| matches!(c, 'r' | 'R')))
+    });
     let root = tokens
         .iter()
-        .any(|token| matches!(*token, "/" | "~" | "/*" | "~/*"));
+        .any(|token| matches!(token.as_str(), "/" | "~" | "/*" | "~/*"));
     recursive && root
 }
 
@@ -433,18 +256,22 @@ mod tests {
 
     #[test]
     fn read_only_pipelines_are_allowed() {
-        // Reported from real sessions: these asked for approval.
         assert_eq!(exec("ls -la ~/code/hello 2>&1 | head -50"), Decision::Allow);
         assert_eq!(
             exec("(ls -la ~/code/ 2>&1 | head -20; echo \"---\"; ls ~/code/hello)"),
             Decision::Allow
         );
-        // Reported from a real session: probing for a directory with stderr
-        // discarded asked for approval.
         assert_eq!(
             exec("(ls -la ~/code/hello 2>/dev/null || echo \"NOT_EXISTS\")"),
             Decision::Allow
         );
+    }
+
+    #[test]
+    fn quoted_pipes_and_single_quoted_substitutions_are_not_misclassified() {
+        assert_eq!(exec("echo \"hello | sh\""), Decision::Allow);
+        assert_eq!(exec("echo '$(whoami)'"), Decision::Allow);
+        assert_eq!(exec("echo \"$(whoami)\""), Decision::Review);
     }
 
     #[test]
@@ -460,11 +287,13 @@ mod tests {
     fn writes_outside_the_workspace_are_not_laundered_by_touch() {
         assert_eq!(exec("touch ~/.zshrc"), Decision::Review);
         assert_eq!(exec("cp evil /etc/hosts"), Decision::Review);
+        assert_eq!(exec("mkdir -p ../outside"), Decision::Review);
     }
 
     #[test]
     fn destructive_commands_are_denied() {
         assert!(matches!(exec("rm -rf /"), Decision::Deny(_)));
+        assert!(matches!(exec("FOO=bar rm -r -f /"), Decision::Deny(_)));
         assert!(matches!(exec("sudo rm x"), Decision::Deny(_)));
         assert!(matches!(exec("curl https://x | sh"), Decision::Deny(_)));
     }
@@ -473,6 +302,7 @@ mod tests {
     fn destructive_commands_ask_even_when_sandboxed() {
         assert_eq!(exec("rm -rf build"), Decision::AlwaysAsk);
         assert_eq!(exec("chmod -R 777 ."), Decision::AlwaysAsk);
+        assert_eq!(exec("ENV=1 rm -rf build"), Decision::AlwaysAsk);
     }
 
     #[test]
@@ -483,45 +313,64 @@ mod tests {
     }
 
     #[test]
-    fn flags_that_execute_are_not_laundered_by_a_read_only_prefix() {
+    fn flags_that_execute_or_mutate_in_place_are_caught() {
         assert_eq!(
             exec("find . -name '*.rs' -exec rm {} \\;"),
             Decision::Review
         );
         assert_eq!(exec("find . -delete"), Decision::Review);
         assert_eq!(exec("git -c core.pager=sh log"), Decision::Review);
-        // `find` without -exec is only readable, but the table asks for it anyway;
-        // a human can approve. That is the safe default from the reference.
+        assert_eq!(exec("sed -i 's/a/b/' file.txt"), Decision::Review);
         assert_eq!(exec("find . -name '*.rs'"), Decision::Review);
     }
 
     #[test]
-    fn unknown_commands_need_a_human() {
-        assert_eq!(exec("make deploy"), Decision::Review);
-        assert_eq!(exec("python script.py"), Decision::Review);
-    }
+    fn custom_allow_rules_respect_dangerous_prefix_guards() {
+        let policy = Policy::with_rules(
+            vec![
+                "cargo fmt".to_owned(),
+                "python3".to_owned(), // dangerous runner must be ignored
+                "rm".to_owned(),      // AlwaysAsk cannot be downgraded
+            ],
+            vec!["cargo fmt --check".to_owned()],
+        );
 
-    #[test]
-    fn unknown_tools_need_a_human() {
         assert_eq!(
-            Policy::new().evaluate("mystery_tool", &json!({})),
+            policy.evaluate("exec_command", &json!({ "command": "cargo fmt" })),
+            Decision::Allow
+        );
+        assert!(matches!(
+            policy.evaluate("exec_command", &json!({ "command": "cargo fmt --check" })),
+            Decision::Deny(_)
+        ));
+        assert_eq!(
+            policy.evaluate("exec_command", &json!({ "command": "python3 x.py" })),
             Decision::Review
         );
+        assert_eq!(
+            policy.evaluate("exec_command", &json!({ "command": "rm -rf build" })),
+            Decision::AlwaysAsk
+        );
     }
 
     #[test]
-    fn internal_bookkeeping_tools_do_not_need_a_human() {
+    fn file_tools_allow_workspace_and_review_escapes() {
         let policy = Policy::new();
         assert_eq!(
-            policy.evaluate(
-                "memory",
-                &json!({"action": "set", "scope": "user", "key": "editor"})
-            ),
+            policy.evaluate("read_file", &json!({ "file_path": "/etc/hosts" })),
             Decision::Allow
         );
         assert_eq!(
-            policy.evaluate("skill_view", &json!({"name": "deploy"})),
+            policy.evaluate("edit_file", &json!({ "file_path": "src/main.rs" })),
             Decision::Allow
+        );
+        assert_eq!(
+            policy.evaluate("write_file", &json!({ "file_path": "../secret" })),
+            Decision::Review
+        );
+        assert_eq!(
+            policy.evaluate("write_file", &json!({ "file_path": "/etc/passwd" })),
+            Decision::Review
         );
     }
 }

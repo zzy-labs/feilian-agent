@@ -26,8 +26,17 @@ impl Tool for ExecCommand {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "exec_command".to_owned(),
-            description: "Run a shell command. The command runs sandboxed: \
-                          network access is disabled and writes are limited to the workspace."
+            description: "Executes a given shell command and returns its output. Commands run inside \
+                          a sandbox: network access is disabled and writes are limited to the workspace.\n\n\
+                          IMPORTANT: Avoid using this tool for file operations when a dedicated tool exists:\n\
+                          - File/content search: Use search_files (NOT find, grep, or rg)\n\
+                          - Read files: Use read_file (NOT cat, head, or tail)\n\
+                          - Edit files: Use edit_file (NOT sed or awk)\n\
+                          - Write files: Use write_file (NOT echo >/cat <<EOF)\n\n\
+                          Git Safety Protocol:\n\
+                          - Never run destructive git commands (push --force, reset --hard, checkout .) unless explicitly requested.\n\
+                          - Never skip hooks (--no-verify) unless explicitly requested.\n\
+                          - Prefer creating new commits over amending after a hook failure."
                 .to_owned(),
             parameters: serde_json::json!({
                 "type": "object",
@@ -130,10 +139,11 @@ mod tests {
     use serde_json::json;
 
     fn ctx() -> ToolContext {
-        ToolContext {
-            workspace: std::env::temp_dir(),
-            store: std::sync::Arc::new(feilian_store::Store::open_in_memory().expect("store")),
-        }
+        ToolContext::new(
+            std::env::temp_dir(),
+            "test-session",
+            std::sync::Arc::new(feilian_store::Store::open_in_memory().expect("store")),
+        )
     }
 
     #[tokio::test]

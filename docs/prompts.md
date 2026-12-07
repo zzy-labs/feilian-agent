@@ -11,6 +11,10 @@ at runtime with `FEILIAN_PROMPTS_DIR` (for iteration only).
 | `system.anthropic.md` | Same, for Anthropic's tool-calling conventions |
 | `environment.md` | OS, shell, workspace, model — the only section that varies per session |
 | `reviewer.md` | The automated approval reviewer |
+| `compaction.md` | Conversation summarization template |
+| `skills.md` | Skills index section injected into the prompt |
+| `skill.md` | Individual skill instruction wrapper |
+| `memory.md` | Saved persistent memory entries section |
 
 `system.anthropic.md` wins over `system.md` when both exist. A test enforces that the two differ
 **only** in the first (`## `) section: everything after it must be byte-identical, which is what
@@ -65,7 +69,7 @@ feilian prompt dump anthropic  # variant
 It prints each section with its boundary, whether it is cacheable, the fingerprint, and how much of
 the prompt is a cacheable prefix.
 
-## Borrowed from Claude Code
+## Prompt design principles
 
 - **Sections with a static/dynamic boundary.** Their pipeline splits the system prompt into a
   globally cacheable head and a per-session tail. We express the same idea by ordering sections and
@@ -79,6 +83,4 @@ the prompt is a cacheable prefix.
 
 ## Not done yet
 
-- Compaction prompts (`compaction.md`) arrive with context compaction.
-- Skill injection templates arrive with the skills crate.
-- Suspicious-content detection and telemetry: the marking layer exists, detection does not.
+- Write-time threat/secret scanning on memory and skill writes, plus telemetry for suspicious content.

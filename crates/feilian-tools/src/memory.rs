@@ -1,9 +1,9 @@
 //! `memory`: let the model save what a future conversation will need.
 //!
-//! Rules come from Claude Code's memory guidance: check for an existing entry
-//! before adding one, update rather than duplicate, organise by topic rather
-//! than by date, and keep each entry to one line. They live in the tool
-//! description because that is where the model reads them at the decision point.
+//! Check for an existing entry before adding one, update rather than
+//! duplicate, organise by topic rather than by date, and keep each entry to one
+//! line. Rules live in the tool description because that is where the model
+//! reads them at the decision point.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -19,8 +19,6 @@ impl Tool for Memory {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "memory".to_owned(),
-            // Wording follows Claude Code's memory guidance ("How to save
-            // memories"), adapted from files to key/value entries.
             description: "Save or remove a memory: a short note a future conversation will \
                           need for a complete picture of who the user is, how they like to \
                           collaborate with you, what behaviours to avoid or repeat, and the \

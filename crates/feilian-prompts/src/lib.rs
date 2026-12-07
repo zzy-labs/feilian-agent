@@ -1,8 +1,7 @@
 //! Prompt management.
 //!
 //! Prompts are files, not string literals: they are diffable, reviewable, and
-//! snapshot-tested. Two ideas are borrowed from Claude Code's implementation and
-//! are worth stating because they shape this crate:
+//! snapshot-tested. Two ideas shape this crate:
 //!
 //! 1. **A system prompt is an ordered list of sections.** Everything that is the
 //!    same for every session comes first, so the provider's prefix cache can

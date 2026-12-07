@@ -18,8 +18,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
+mod plans;
+mod tool_calls;
+
+pub use tool_calls::ToolCallRecord;
+
 /// Numbered schema migrations. Append only; never edit one that has shipped.
-const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/001_init.sql"))];
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, include_str!("../migrations/001_init.sql")),
+    (2, include_str!("../migrations/002_plans.sql")),
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -199,10 +207,22 @@ impl Store {
 
     /// Append a message and its search row in one transaction, returning the
     /// sequence number clients use for ordering and replay.
+    pub fn append_message(&self, session_id: &str, role: &str, content: &str) -> Result<i64> {
+        let (seq, _) = self.append_message_with_id(session_id, role, content)?;
+        Ok(seq)
+    }
+
+    /// Append a message and its search row in one transaction, returning
+    /// `(seq, message_id)` so callers can attach `tool_calls` rows.
     ///
     /// The FTS index is written in the same transaction on purpose: a message
     /// that cannot be searched is a bug, not a later fixup.
-    pub fn append_message(&self, session_id: &str, role: &str, content: &str) -> Result<i64> {
+    pub fn append_message_with_id(
+        &self,
+        session_id: &str,
+        role: &str,
+        content: &str,
+    ) -> Result<(i64, String)> {
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
 
@@ -229,7 +249,7 @@ impl Store {
         )?;
         tx.commit()?;
 
-        Ok(next_seq)
+        Ok((next_seq, id))
     }
 
     pub fn messages(&self, session_id: &str) -> Result<Vec<Message>> {

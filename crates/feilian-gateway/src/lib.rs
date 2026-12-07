@@ -9,23 +9,23 @@
 //! on the same stream, then a final response.
 
 use std::collections::HashMap;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use feilian_approval::{Decision, Policy};
-
-mod reviewer;
-use feilian_core::{Agent, ApprovalDecision, ApprovalRequest, Approver, TurnEvent};
-use feilian_protocol::{
-    PROTOCOL_VERSION, Request, Response, ServerEvent, SessionInfo, TurnSummary,
-};
-use feilian_provider::ChatCompletionsClient;
+use feilian_config::{CliOverrides, ResolvedConfig, WireKind};
+use feilian_protocol::{PROTOCOL_VERSION, Request, Response, SessionInfo};
 use feilian_store::{NewSession, Store, StoreError};
-use feilian_tools::ToolRegistry;
-pub use reviewer::{Judge, LlmJudge, Verdict};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Notify, mpsc};
+
+mod approver;
+mod reviewer;
+mod turn;
+
+pub use approver::{ApprovalMode, ApprovalRegistry};
+pub use reviewer::{Judge, LlmJudge, Verdict};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GatewayError {
@@ -41,279 +41,91 @@ pub enum GatewayError {
 
 pub type Result<T> = std::result::Result<T, GatewayError>;
 
-/// Where turns get their model. Read from the environment so the daemon can be
-/// started by an init system without passing secrets on the command line.
+/// Resolved runtime settings used by the daemon.
 #[derive(Debug, Clone)]
 pub struct ModelConfig {
+    pub provider: String,
+    pub wire: WireKind,
     pub base_url: String,
     pub api_key: String,
     pub model: String,
+    pub context_window: u32,
+    pub approval_mode: ApprovalMode,
+    pub allow_rules: Vec<String>,
+    pub deny_rules: Vec<String>,
+    pub auto_review: bool,
+    pub review_model: String,
+    pub compact_trigger_messages: usize,
+    pub compact_trigger_percent: u8,
+    pub microcompact_keep_recent: usize,
+    pub max_steps: usize,
+    pub search_endpoint: Option<String>,
+    pub search_api_key: Option<String>,
+}
+
+impl From<ResolvedConfig> for ModelConfig {
+    fn from(cfg: ResolvedConfig) -> Self {
+        Self {
+            provider: cfg.provider,
+            wire: cfg.wire,
+            base_url: cfg.base_url,
+            api_key: cfg.api_key,
+            model: cfg.model,
+            context_window: cfg.context_window,
+            approval_mode: cfg.approval_mode,
+            allow_rules: cfg.allow_rules,
+            deny_rules: cfg.deny_rules,
+            auto_review: cfg.auto_review,
+            review_model: cfg.review_model,
+            compact_trigger_messages: cfg.compact_trigger_messages,
+            compact_trigger_percent: cfg.compact_trigger_percent,
+            microcompact_keep_recent: cfg.microcompact_keep_recent,
+            max_steps: cfg.max_steps,
+            search_endpoint: cfg.search_endpoint,
+            search_api_key: cfg.search_api_key,
+        }
+    }
 }
 
 impl ModelConfig {
-    pub fn from_env() -> Result<Self> {
-        let provider = std::env::var("FEILIAN_PROVIDER").unwrap_or_else(|_| "deepseek".to_owned());
-        let (base_url, key_var, default_model) = match provider.as_str() {
-            "openrouter" => (
-                "https://openrouter.ai/api/v1",
-                "OPENROUTER_API_KEY",
-                "nvidia/nemotron-3-ultra-550b-a55b:free",
-            ),
-            // `/v1` is the API version, not the model version. Names come from
-            // GET /models: deepseek-flash (V4.1-Flash, 1M ctx) is the current
-            // general-purpose model. deepseek-v4-pro answers plain chat with an
-            // empty body, so it is not a safe default.
-            "deepseek" => (
-                "https://api.deepseek.com/v1",
-                "DEEPSEEK_API_KEY",
-                "deepseek-flash",
-            ),
-            other => {
-                return Err(GatewayError::Io(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("unknown FEILIAN_PROVIDER: {other}"),
-                )));
-            }
-        };
-
-        let api_key = std::env::var(key_var).map_err(|_| {
+    pub fn load(home: &Path) -> Result<Self> {
+        let resolved = feilian_config::resolve(home, &CliOverrides::default()).map_err(|err| {
             GatewayError::Io(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!("{key_var} is not set for provider {provider}"),
+                std::io::ErrorKind::InvalidInput,
+                err.to_string(),
             ))
         })?;
-        let model = std::env::var("FEILIAN_MODEL").unwrap_or_else(|_| default_model.to_owned());
-
-        Ok(Self {
-            base_url: base_url.to_owned(),
-            api_key,
-            model,
-        })
-    }
-}
-
-/// Pending approval requests, keyed by id.
-///
-/// Lives outside [`Gateway`] so the approver handed to the turn loop can reach
-/// it without holding a reference to the whole daemon.
-#[derive(Default)]
-pub struct ApprovalRegistry {
-    pending: std::sync::Mutex<HashMap<u64, tokio::sync::oneshot::Sender<bool>>>,
-    next_id: std::sync::atomic::AtomicU64,
-}
-
-impl ApprovalRegistry {
-    fn register(&self) -> (u64, tokio::sync::oneshot::Receiver<bool>) {
-        let id = self
-            .next_id
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let (sender, receiver) = tokio::sync::oneshot::channel();
-        if let Ok(mut pending) = self.pending.lock() {
-            pending.insert(id, sender);
-        }
-        (id, receiver)
+        Ok(resolved.into())
     }
 
-    fn resolve(&self, id: u64, approved: bool) -> bool {
-        let sender = self
-            .pending
-            .lock()
-            .ok()
-            .and_then(|mut pending| pending.remove(&id));
-        match sender {
-            Some(sender) => sender.send(approved).is_ok(),
-            None => false,
-        }
+    pub fn from_env() -> Result<Self> {
+        Self::load(&feilian_config::feilian_home())
     }
-}
-
-/// Who decides when the policy says "needs review".
-///
-/// Modelled on Claude Code's permission modes: the important one is `auto`,
-/// which replaces the human with a classifier rather than allowing everything.
-/// `dont_ask` exists for headless callers that must never block.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ApprovalMode {
-    /// Ask a human; a timeout denies.
-    Default,
-    /// Classifier decides; an inconclusive verdict denies rather than waits.
-    Auto,
-    /// Never ask: anything the policy does not allow is refused.
-    DontAsk,
-    /// Allow everything the policy does not explicitly deny.
-    Bypass,
-}
-
-impl ApprovalMode {
-    /// `FEILIAN_APPROVAL_MODE=default|auto|dont_ask|bypass`, or `None` to let the
-    /// session's own capability decide.
-    pub fn from_env() -> Option<Self> {
-        match std::env::var("FEILIAN_APPROVAL_MODE").as_deref() {
-            Ok("auto") => Some(Self::Auto),
-            Ok("dont_ask") | Ok("dont-ask") => Some(Self::DontAsk),
-            Ok("bypass") => Some(Self::Bypass),
-            Ok("default") => Some(Self::Default),
-            _ => None,
-        }
-    }
-
-    /// An explicit environment setting wins; otherwise a client that can answer
-    /// prompts gets asked, and one that cannot gets the classifier.
-    ///
-    /// Inferring this from the client beats making every headless caller pass a
-    /// flag: forgetting the flag would otherwise mean a turn that silently waits
-    /// for a human who is not there.
-    pub fn for_session() -> Self {
-        // Auto by default: the classifier handles most calls, and a session with a
-        // human attached falls back to asking instead of denying. `default`
-        // remains available explicitly for "always ask".
-        Self::from_env().unwrap_or(Self::Auto)
-    }
-}
-
-/// Turns a tool call into an allow/deny by layering policy, a human, and
-/// (later) an optional reviewer. Everything ambiguous fails closed.
-struct ClientApprover {
-    policy: Policy,
-    approvals: Arc<ApprovalRegistry>,
-    writer: mpsc::UnboundedSender<String>,
-    /// Optional automated reviewer for the ambiguous middle. It may tighten a
-    /// decision but never loosens one: `Deny` never reaches it, and an
-    /// undecided verdict falls through to the human.
-    judge: Option<Arc<dyn Judge>>,
-    mode: ApprovalMode,
-    /// Whether a human is reachable for a fallback question.
-    interactive: bool,
-    /// True when the platform sandbox is enforcing. Mirrors the reference
-    /// implementation's `canSandboxAutoAllow`: with the sandbox running, a
-    /// command cannot reach the network or write outside the workspace, so there
-    /// is nothing left to ask about.
-    sandboxed: bool,
-}
-
-impl Approver for ClientApprover {
-    fn review<'a>(
-        &'a self,
-        request: ApprovalRequest<'a>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ApprovalDecision> + Send + 'a>> {
-        Box::pin(async move {
-            match self.policy.evaluate(request.tool, request.arguments) {
-                // A deny is final in every mode and with or without a sandbox:
-                // these are the commands where a mistake is unrecoverable.
-                Decision::Deny(reason) => return ApprovalDecision::Deny(reason),
-                Decision::Allow => return ApprovalDecision::Allow,
-                // The sandbox is the boundary. When it is enforcing, an ambiguous
-                // command is bounded by it, and asking a human about it would be
-                // asking about something that cannot happen.
-                // The sandbox bounds an ambiguous command, but it cannot undo a
-                // delete inside the workspace, so that still asks.
-                Decision::Review if self.sandboxed => return ApprovalDecision::Allow,
-                Decision::Review | Decision::AlwaysAsk => {}
-            }
-
-            match self.mode {
-                ApprovalMode::Bypass => ApprovalDecision::Allow,
-                ApprovalMode::DontAsk => ApprovalDecision::Deny(
-                    "the approval policy requires review and this session never asks".to_owned(),
-                ),
-                // `auto` runs the classifier first; an inconclusive verdict asks
-                // a human when one is attached, and denies when none is.
-                ApprovalMode::Auto => {
-                    let verdict = match &self.judge {
-                        Some(judge) => judge.judge(request.tool, request.arguments).await,
-                        None => Verdict::Undecided,
-                    };
-                    match verdict {
-                        Verdict::Allow => ApprovalDecision::Allow,
-                        Verdict::Deny(reason) => ApprovalDecision::Deny(reason),
-                        Verdict::Undecided if self.interactive => self.ask_human(&request).await,
-                        Verdict::Undecided => ApprovalDecision::Deny(
-                            "the reviewer was inconclusive and this session does not ask"
-                                .to_owned(),
-                        ),
-                    }
-                }
-                ApprovalMode::Default => self.ask_human(&request).await,
-            }
-        })
-    }
-}
-
-impl ClientApprover {
-    /// Put the question to the human and wait. No answer is not consent.
-    async fn ask_human(&self, request: &ApprovalRequest<'_>) -> ApprovalDecision {
-        let (id, receiver) = self.approvals.register();
-        write_json(
-            &self.writer,
-            &ServerEvent::ApprovalRequested {
-                id,
-                tool: request.tool.to_owned(),
-                preview: preview_of(request.tool, request.arguments),
-            },
-        );
-
-        match tokio::time::timeout(std::time::Duration::from_secs(120), receiver).await {
-            Ok(Ok(true)) => ApprovalDecision::Allow,
-            Ok(Ok(false)) => ApprovalDecision::Deny("the user declined".to_owned()),
-            Ok(Err(_)) => ApprovalDecision::Deny("the client disconnected".to_owned()),
-            Err(_) => ApprovalDecision::Deny("approval timed out; denied by default".to_owned()),
-        }
-    }
-}
-
-/// Automated review is on by default because it turns most prompts into a fast
-/// decision; `FEILIAN_AUTO_REVIEW=off` restores prompt-for-everything.
-fn auto_review_judge(model: &ModelConfig) -> Option<Arc<dyn Judge>> {
-    let enabled = std::env::var("FEILIAN_AUTO_REVIEW")
-        .map(|value| value != "off" && value != "0")
-        .unwrap_or(true);
-    if !enabled {
-        return None;
-    }
-    // A cheap, non-reasoning model is the right reviewer; allow it to differ
-    // from the model doing the actual work.
-    let review_model =
-        std::env::var("FEILIAN_REVIEW_MODEL").unwrap_or_else(|_| model.model.clone());
-    let provider = std::env::var("FEILIAN_PROVIDER").unwrap_or_else(|_| "deepseek".to_owned());
-    Some(Arc::new(LlmJudge::new(
-        model.base_url.clone(),
-        model.api_key.clone(),
-        review_model,
-        feilian_prompts::Variant::for_provider(&provider),
-    )))
-}
-
-fn preview_of(tool: &str, arguments: &serde_json::Value) -> String {
-    arguments
-        .get("command")
-        .and_then(serde_json::Value::as_str)
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| format!("{tool} {arguments}"))
 }
 
 pub struct Gateway {
-    store: Arc<Store>,
-    model: ModelConfig,
-    workspace: PathBuf,
+    pub(crate) store: Arc<Store>,
+    pub(crate) model: ModelConfig,
+    pub(crate) workspace: PathBuf,
     /// In-flight turns, keyed by session. The notify handle is how a second
     /// connection stops one; its presence also rejects a concurrent turn.
     running: std::sync::Mutex<HashMap<String, Arc<Notify>>>,
-    approvals: Arc<ApprovalRegistry>,
+    pub(crate) approvals: Arc<ApprovalRegistry>,
     /// `None` disables automated review and sends every ambiguous call to a human.
-    judge: Option<Arc<dyn Judge>>,
+    pub(crate) judge: Option<Arc<dyn Judge>>,
     /// Approval mode per session, decided when the session is created.
-    session_modes: std::sync::Mutex<HashMap<String, ApprovalMode>>,
+    pub(crate) session_modes: std::sync::Mutex<HashMap<String, ApprovalMode>>,
     /// Sessions whose client can answer an approval prompt.
-    interactive_sessions: std::sync::Mutex<std::collections::HashSet<String>>,
-    /// Working directory per session, which is also its sandbox root. Using the
-    /// daemon's own cwd made every session unable to write anywhere the user
-    /// actually cared about.
-    session_workspaces: std::sync::Mutex<HashMap<String, PathBuf>>,
+    pub(crate) interactive_sessions: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Per-session read-before-write file state shared across turns.
+    pub(crate) session_reads: std::sync::Mutex<HashMap<String, feilian_tools::ReadFileCache>>,
+    /// Last reported input token count per session for budget-driven compaction.
+    pub(crate) session_tokens: std::sync::Mutex<HashMap<String, u32>>,
 }
 
 impl Gateway {
     pub fn new(store: Arc<Store>, model: ModelConfig, workspace: impl Into<PathBuf>) -> Self {
-        let judge = auto_review_judge(&model);
+        let judge = approver::auto_review_judge(&model);
         Self {
             store,
             model,
@@ -323,12 +135,13 @@ impl Gateway {
             judge,
             session_modes: std::sync::Mutex::new(HashMap::new()),
             interactive_sessions: std::sync::Mutex::new(std::collections::HashSet::new()),
-            session_workspaces: std::sync::Mutex::new(HashMap::new()),
+            session_reads: std::sync::Mutex::new(HashMap::new()),
+            session_tokens: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
-    /// Bind the socket and serve forever.
-    pub async fn serve(self: Arc<Self>, socket: &Path) -> Result<()> {
+    /// Bind the UDS listener, lock permissions to `0600`, and verify peer UIDs.
+    pub async fn bind(socket: &Path) -> Result<(UnixListener, u32)> {
         if socket.exists() {
             // A stale socket from a crash would otherwise make bind fail forever.
             std::fs::remove_file(socket)?;
@@ -337,9 +150,28 @@ impl Gateway {
             std::fs::create_dir_all(parent)?;
         }
         let listener = UnixListener::bind(socket).map_err(GatewayError::Bind)?;
+        std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
+        let expected_uid = std::fs::metadata(socket)?.uid();
+        Ok((listener, expected_uid))
+    }
+
+    /// Bind the socket and serve forever.
+    pub async fn serve(self: Arc<Self>, socket: &Path) -> Result<()> {
+        let (listener, expected_uid) = Self::bind(socket).await?;
 
         loop {
             let (stream, _peer) = listener.accept().await.map_err(GatewayError::Accept)?;
+            match stream.peer_cred() {
+                Ok(cred) if cred.uid() == expected_uid => {}
+                Ok(_) => {
+                    eprintln!("rejected connection from unexpected uid");
+                    continue;
+                }
+                Err(error) => {
+                    eprintln!("rejected connection without peer credentials: {error}");
+                    continue;
+                }
+            }
             let gateway = Arc::clone(&self);
             tokio::spawn(async move {
                 if let Err(error) = gateway.handle(stream).await {
@@ -425,7 +257,7 @@ impl Gateway {
                 cwd,
                 interactive,
             } => {
-                let mode = ApprovalMode::for_session();
+                let mode = self.model.approval_mode;
                 let session = self.store.create_session(NewSession {
                     title,
                     cwd,
@@ -433,9 +265,6 @@ impl Gateway {
                     model: Some(self.model.model.clone()),
                     parent_id: None,
                 })?;
-                if let Ok(mut workspaces) = self.session_workspaces.lock() {
-                    workspaces.insert(session.id.clone(), PathBuf::from(&session.cwd));
-                }
                 if let Ok(mut modes) = self.session_modes.lock() {
                     modes.insert(session.id.clone(), mode);
                 }
@@ -543,262 +372,9 @@ impl Gateway {
         Ok(())
     }
 
-    async fn run_turn(
-        &self,
-        session_id: &str,
-        prompt: &str,
-        writer: &mpsc::UnboundedSender<String>,
-    ) -> Result<()> {
-        let Some(cancel) = self.mark_running(session_id) else {
-            write_json(
-                writer,
-                &Response::Error {
-                    message: format!("session {session_id} already has a turn in flight"),
-                },
-            );
-            return Ok(());
-        };
-
-        let result = self
-            .run_turn_inner(session_id, prompt, writer, cancel)
-            .await;
-
-        self.mark_finished(session_id);
-        result
-    }
-
-    async fn run_turn_inner(
-        &self,
-        session_id: &str,
-        prompt: &str,
-        writer: &mpsc::UnboundedSender<String>,
-        cancel: Arc<Notify>,
-    ) -> Result<()> {
-        // The session decides where it works; the daemon's own cwd is only a
-        // fallback for sessions that never set one.
-        let workspace = self
-            .session_workspaces
-            .lock()
-            .ok()
-            .and_then(|workspaces| workspaces.get(session_id).cloned())
-            .unwrap_or_else(|| self.workspace.clone());
-        let provider = std::env::var("FEILIAN_PROVIDER").unwrap_or_else(|_| "deepseek".to_owned());
-        let variant = feilian_prompts::Variant::for_provider(&provider);
-        let prompt_context = feilian_prompts::PromptContext {
-            os: std::env::consts::OS.to_owned(),
-            shell: std::env::var("SHELL")
-                .ok()
-                .and_then(|shell| {
-                    std::path::Path::new(&shell)
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                })
-                .unwrap_or_else(|| "sh".to_owned()),
-            workspace: workspace.display().to_string(),
-            model: self.model.model.clone(),
-        };
-        // Session-specific sections are appended after the static ones: the
-        // cacheable prefix must not move.
-        let system_prompt = match feilian_prompts::system(&prompt_context, variant) {
-            Ok(mut rendered) => {
-                self.append_skills(&mut rendered, variant);
-                self.append_memory(&mut rendered, variant);
-                rendered.text()
-            }
-            Err(error) => {
-                eprintln!("failed to build the system prompt: {error}");
-                String::new()
-            }
-        };
-
-        let compact_after = std::env::var("FEILIAN_COMPACT_AFTER")
-            .ok()
-            .and_then(|value| value.parse::<usize>().ok())
-            .unwrap_or(40);
-
-        let agent = Agent::new(
-            ChatCompletionsClient::new(&self.model.base_url, &self.model.api_key),
-            ToolRegistry::with_builtins(),
-            Arc::clone(&self.store),
-            workspace.clone(),
-            self.model.model.clone(),
-        )
-        .with_compact_threshold(compact_after)
-        .with_system_prompt(system_prompt)
-        .with_approver(Arc::new(ClientApprover {
-            policy: Policy::new(),
-            approvals: Arc::clone(&self.approvals),
-            writer: writer.clone(),
-            judge: self.judge.clone(),
-            mode: self
-                .session_modes
-                .lock()
-                .ok()
-                .and_then(|modes| modes.get(session_id).copied())
-                .unwrap_or(ApprovalMode::Auto),
-            sandboxed: feilian_exec::sandbox_available(),
-            interactive: self
-                .interactive_sessions
-                .lock()
-                .map(|sessions| sessions.contains(session_id))
-                .unwrap_or(false),
-        }));
-
-        // Compaction runs between turns, before the new input is appended: it is
-        // the only operation allowed to break the prompt-cache prefix.
-        if let Err(error) = agent.compact(session_id).await {
-            eprintln!("compaction failed for {session_id}: {error}");
-        }
-
-        let (tx, mut rx) = mpsc::unbounded_channel::<ServerEvent>();
-        let sink = move |event: TurnEvent<'_>| {
-            let wire = match event {
-                TurnEvent::TextDelta(text) => ServerEvent::TextDelta {
-                    text: text.to_owned(),
-                },
-                TurnEvent::ToolStarted(name) => ServerEvent::ToolStarted {
-                    name: name.to_owned(),
-                },
-                TurnEvent::ToolFinished { name, is_error } => ServerEvent::ToolFinished {
-                    name: name.to_owned(),
-                    is_error,
-                },
-                TurnEvent::SuspectedInjection { tool, patterns } => {
-                    ServerEvent::SuspectedInjection {
-                        tool: tool.to_owned(),
-                        patterns,
-                    }
-                }
-            };
-            // Unbounded: the model can emit faster than the socket drains, and
-            // dropping deltas would corrupt what the user sees.
-            let _ = tx.send(wire);
-        };
-
-        let turn = agent.run_turn_with_events(session_id, prompt, sink);
-        tokio::pin!(turn);
-
-        // Cancelling drops the turn future, which aborts the in-flight model
-        // request and any running tool.
-        let cancelled = cancel.notified();
-        tokio::pin!(cancelled);
-
-        let outcome = loop {
-            tokio::select! {
-                maybe_event = rx.recv() => {
-                    if let Some(event) = maybe_event {
-                        self.publish(session_id, &event, writer);
-                    }
-                }
-                result = &mut turn => break Some(result),
-                _ = &mut cancelled => break None,
-            }
-        };
-
-        // Drain anything the sink produced after the loop's last poll.
-        while let Ok(event) = rx.try_recv() {
-            self.publish(session_id, &event, writer);
-        }
-
-        let Some(outcome) = outcome else {
-            let stopped = ServerEvent::TurnCancelled;
-            self.publish(session_id, &stopped, writer);
-            write_json(writer, &Response::Interrupted);
-            return Ok(());
-        };
-
-        match outcome {
-            Ok(outcome) => {
-                let completed = ServerEvent::TurnCompleted {
-                    text: outcome.text.clone(),
-                    steps: outcome.steps,
-                    tools_run: outcome.tools_run,
-                };
-                self.publish(session_id, &completed, writer);
-                write_json(
-                    writer,
-                    &Response::TurnCompleted {
-                        outcome: TurnSummary {
-                            text: outcome.text,
-                            steps: outcome.steps,
-                            tools_run: outcome.tools_run,
-                        },
-                    },
-                );
-            }
-            Err(error) => {
-                let failed = ServerEvent::TurnFailed {
-                    message: error.to_string(),
-                };
-                self.publish(session_id, &failed, writer);
-                write_json(
-                    writer,
-                    &Response::Error {
-                        message: error.to_string(),
-                    },
-                );
-            }
-        }
-        Ok(())
-    }
-
-    /// Persist then push, in that order: a client that reconnects must be able
-    /// to replay anything it already saw live.
-    fn publish(
-        &self,
-        session_id: &str,
-        event: &ServerEvent,
-        writer: &mpsc::UnboundedSender<String>,
-    ) {
-        let payload = serde_json::to_string(event).unwrap_or_else(|_| "{}".to_owned());
-        if let Err(error) = self.store.append_event(session_id, &payload) {
-            // Losing the replay row must not kill the live stream, but it does
-            // mean a reconnecting client will see a gap.
-            eprintln!("failed to persist event for {session_id}: {error}");
-        }
-
-        write_json(writer, event);
-    }
-
-    fn append_skills(
-        &self,
-        rendered: &mut feilian_prompts::Rendered,
-        variant: feilian_prompts::Variant,
-    ) {
-        let Ok(skills) = self.store.list_skills(true) else {
-            return;
-        };
-        if skills.is_empty() {
-            return;
-        }
-        let index: Vec<(String, String)> = skills
-            .iter()
-            .map(|skill| (skill.name.clone(), skill.description.clone()))
-            .collect();
-        if let Ok(section) = feilian_prompts::skills(&index, variant) {
-            rendered.push_section("skills", section.text(), false);
-        }
-    }
-
-    fn append_memory(
-        &self,
-        rendered: &mut feilian_prompts::Rendered,
-        variant: feilian_prompts::Variant,
-    ) {
-        // `user` is who they are; `memory` is what was learned about the work.
-        let mut entries = self.store.memories("user").unwrap_or_default();
-        entries.extend(self.store.memories("memory").unwrap_or_default());
-        if entries.is_empty() {
-            return;
-        }
-        if let Ok(section) = feilian_prompts::memory(&entries, variant) {
-            rendered.push_section("memory", section.text(), false);
-        }
-    }
-
     /// Register a turn, returning its cancel handle. `None` means the session
     /// already has one in flight.
-    fn mark_running(&self, session_id: &str) -> Option<Arc<Notify>> {
+    pub(crate) fn mark_running(&self, session_id: &str) -> Option<Arc<Notify>> {
         match self.running.lock() {
             Ok(mut running) => {
                 if running.contains_key(session_id) {
@@ -812,7 +388,7 @@ impl Gateway {
         }
     }
 
-    fn mark_finished(&self, session_id: &str) {
+    pub(crate) fn mark_finished(&self, session_id: &str) {
         if let Ok(mut running) = self.running.lock() {
             running.remove(session_id);
         }
@@ -839,7 +415,7 @@ impl Gateway {
 ///
 /// A closed channel means the client is gone; that is not an error worth
 /// propagating into the turn.
-fn write_json<T: serde::Serialize>(writer: &mpsc::UnboundedSender<String>, value: &T) {
+pub(crate) fn write_json<T: serde::Serialize>(writer: &mpsc::UnboundedSender<String>, value: &T) {
     if let Ok(line) = serde_json::to_string(value) {
         let _ = writer.send(line);
     }
@@ -851,5 +427,134 @@ fn to_info(session: &feilian_store::Session) -> SessionInfo {
         title: session.title.clone(),
         cwd: session.cwd.clone(),
         updated_at: session.updated_at,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn socket_is_bound_with_0600_permissions() {
+        let dir = std::env::temp_dir().join(format!("feilian-gw-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let socket = dir.join("feilian.sock");
+
+        let (_listener, expected_uid) = Gateway::bind(&socket).await.expect("bind");
+        let mode = std::fs::metadata(&socket)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(std::fs::metadata(&socket).expect("uid").uid(), expected_uid);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn gateway_handles_initialize_session_crud_and_errors_over_uds() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let dir = std::env::temp_dir().join(format!("feilian-gw-rpc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let socket = dir.join("feilian.sock");
+
+        let store = Arc::new(Store::open(dir.join("state.db")).expect("store"));
+        let model = ModelConfig {
+            provider: "deepseek".to_owned(),
+            wire: WireKind::ChatCompletions,
+            base_url: "https://api.deepseek.com/v1".to_owned(),
+            api_key: "test-key".to_owned(),
+            model: "deepseek-flash".to_owned(),
+            context_window: 128_000,
+            approval_mode: ApprovalMode::Auto,
+            allow_rules: Vec::new(),
+            deny_rules: Vec::new(),
+            auto_review: false,
+            review_model: "deepseek-flash".to_owned(),
+            compact_trigger_messages: 40,
+            compact_trigger_percent: 50,
+            microcompact_keep_recent: 6,
+            max_steps: 100,
+            search_endpoint: None,
+            search_api_key: None,
+        };
+
+        let gateway = Arc::new(Gateway::new(Arc::clone(&store), model, &dir));
+        let (listener, _) = Gateway::bind(&socket).await.expect("bind");
+        let gw_clone = Arc::clone(&gateway);
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            gw_clone.handle(stream).await.expect("handle");
+        });
+
+        let stream = UnixStream::connect(&socket).await.expect("connect");
+        let (read_half, mut write_half) = stream.into_split();
+        let mut reader = BufReader::new(read_half);
+
+        let rpc = |req: &Request| {
+            let mut line = serde_json::to_string(req).expect("encode");
+            line.push('\n');
+            line
+        };
+
+        // Initialize
+        write_half
+            .write_all(
+                rpc(&Request::Initialize {
+                    client: "test".to_owned(),
+                    protocol_version: PROTOCOL_VERSION,
+                })
+                .as_bytes(),
+            )
+            .await
+            .expect("write");
+        let mut resp = String::new();
+        reader.read_line(&mut resp).await.expect("read");
+        assert!(matches!(
+            serde_json::from_str::<Response>(resp.trim()).expect("decode"),
+            Response::Initialized {
+                protocol_version: PROTOCOL_VERSION
+            }
+        ));
+
+        // SessionCreate + SessionList + SessionResume
+        let ws_a = dir.join("ws-a");
+        std::fs::create_dir_all(&ws_a).expect("mkdir ws");
+        write_half
+            .write_all(
+                rpc(&Request::SessionCreate {
+                    title: "alpha".to_owned(),
+                    cwd: ws_a.display().to_string(),
+                    interactive: Some(false),
+                })
+                .as_bytes(),
+            )
+            .await
+            .expect("write");
+        resp.clear();
+        reader.read_line(&mut resp).await.expect("read");
+        let created = match serde_json::from_str::<Response>(resp.trim()).expect("decode") {
+            Response::Session { session } => session,
+            other => panic!("unexpected response: {other:?}"),
+        };
+        assert_eq!(created.cwd, ws_a.display().to_string());
+
+        write_half
+            .write_all(rpc(&Request::SessionList).as_bytes())
+            .await
+            .expect("write");
+        resp.clear();
+        reader.read_line(&mut resp).await.expect("read");
+        assert!(matches!(
+            serde_json::from_str::<Response>(resp.trim()).expect("decode"),
+            Response::Sessions { sessions } if sessions.len() == 1
+        ));
+
+        drop(write_half);
+        server.await.expect("server");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

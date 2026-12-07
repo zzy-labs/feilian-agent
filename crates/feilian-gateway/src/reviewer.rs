@@ -12,7 +12,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use feilian_provider::{ChatCompletionsClient, LlmRequest, Message, Provider, ProviderEvent};
+use feilian_provider::{LlmRequest, Message, ModelClient, Provider, ProviderEvent, WireKind};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -35,7 +35,7 @@ pub trait Judge: Send + Sync {
 
 /// Asks a model whether a tool call is safe to run unattended.
 pub struct LlmJudge {
-    client: ChatCompletionsClient,
+    client: ModelClient,
     model: String,
     timeout: Duration,
     variant: feilian_prompts::Variant,
@@ -43,13 +43,14 @@ pub struct LlmJudge {
 
 impl LlmJudge {
     pub fn new(
+        wire: WireKind,
         base_url: impl Into<String>,
         api_key: impl Into<String>,
         model: impl Into<String>,
         variant: feilian_prompts::Variant,
     ) -> Self {
         Self {
-            client: ChatCompletionsClient::new(base_url, api_key),
+            client: ModelClient::new(wire, base_url, api_key),
             model: model.into(),
             timeout: Duration::from_secs(20),
             variant,
@@ -64,12 +65,12 @@ impl LlmJudge {
                     .map(|rendered| rendered.text())
                     .unwrap_or_else(|_| format!("Tool: {tool}\nArguments: {arguments}")),
             }],
-            tools: Vec::new(),
             temperature: Some(0.0),
             // Reasoning models spend tokens thinking before they answer: with a
             // tiny budget the content came back empty and every verdict was
             // "undecided", which silently sent everything to the human.
             max_tokens: Some(256),
+            ..LlmRequest::default()
         };
 
         let (tx, mut rx) = mpsc::unbounded_channel();

@@ -3,8 +3,8 @@
 Feilian Agent — a local AI agent for macOS and Linux, written in Rust.
 
 Design follows [hermes-agent](https://github.com/NousResearch/hermes-agent) for features and
-process model; code execution and sandboxing reuse foundation crates from
-[codex](https://github.com/openai/codex).
+process model and [codex](https://github.com/openai/codex) for sandbox semantics and Rust
+engineering conventions (ADR 0001).
 
 ## Documentation
 
@@ -19,7 +19,7 @@ process model; code execution and sandboxing reuse foundation crates from
 
 ## Status
 
-Architecture stage; M0 has not started. Stack: Rust 2024 / tokio / rusqlite / ratatui.
+M0 and M1 are complete; M2 (skills, memory, compaction, approval) is in progress. Stack: Rust 2024 / tokio / rusqlite / ratatui.
 
 ## Development
 

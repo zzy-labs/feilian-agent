@@ -1,6 +1,6 @@
 # Feilian Agent — Architecture (v0 draft)
 
-> Status: **under discussion**. Open items in §19.
+> Status: **active — M0/M1 complete, M2 in progress**. Open items in §19.
 > Last updated: 2026-12-07
 
 ## 1. Positioning
@@ -22,6 +22,7 @@ hermes-agent: sessions, skills, memory, subagents, scheduled tasks, IM integrati
 | D6 | Model access | OpenAI Responses, OpenAI-compatible (Chinese vendors + OpenRouter), Anthropic |
 | D7 | License | Apache-2.0 |
 | D8 | User model | **Single user, local**; the daemon listens on a UDS only, never the public internet |
+| D9 | Branding | `feilian` / 飞廉 (binary name `feilian`, home `~/.feilian/`) |
 
 ## 3. Process model
 
@@ -49,10 +50,11 @@ hermes-agent: sessions, skills, memory, subagents, scheduled tasks, IM integrati
 +-------------------------------------------------------+
 ```
 
-- **One binary, two roles.** `feilian serve` runs the daemon; with no subcommand, `feilian` is a
-  TUI client that **auto-spawns the daemon** if the UDS is not alive.
-- **The Linux sandbox helper is the same binary** (ARGV[0] hidden dispatch, see §7.3), preserving
-  the single-file distribution promise.
+- **One binary, multiple roles.** `feilian serve` runs the daemon; `feilian tui`, `feilian run`,
+  `feilian sessions`, and `feilian prompt` connect as thin clients (auto-spawning the daemon if the
+  UDS is not alive).
+- **No external sandbox helper binary.** `feilian-exec` invokes `/usr/bin/sandbox-exec` on macOS and
+  `bwrap` on Linux directly (ADR 0001), preserving the single-file distribution promise.
 - **The daemon is the only writer.** Clients never touch SQLite. On reconnect, events are replayed
   from a sequence number (§5.3).
 
@@ -63,13 +65,16 @@ hermes-agent: sessions, skills, memory, subagents, scheduled tasks, IM integrati
 | `feilian-protocol` | RPC methods, events, DTOs; single contract source, later exported to TS via `ts-rs` | yes |
 | `feilian-config` | Layered config (CLI > env > `config.toml` > defaults), profiles, `FEILIAN_HOME` | yes |
 | `feilian-store` | SQLite (bundled rusqlite) + FTS5; repositories for sessions/messages/tool calls/skills/memory/cron | yes |
-| `feilian-provider` | LLM access: `responses` / `chat_completions` / later `anthropic_messages` | yes |
+| `feilian-provider` | LLM access: `chat_completions`, `responses`, `anthropic_messages` with retries & usage | yes |
 | `feilian-core` | Turn state machine, context assembly and compaction, orchestration, interruption | yes |
-| `feilian-exec` | Sandboxed execution: wraps `codex-sandboxing` + `codex-linux-sandbox`, PTY, streaming output | yes |
-| `feilian-tools` | Tool registry and built-in tools; aligned with `codex-tools::ToolDefinition` | yes |
+| `feilian-exec` | Sandboxed execution: native macOS Seatbelt (`sandbox-exec`) and Linux `bwrap` launchers, timeouts, kill-on-drop | yes |
+| `feilian-approval` | Deterministic rule table, shell syntax guards, approval decision classification | yes |
+| `feilian-prompts` | File-based prompt templates, static/dynamic prefix boundary, variant and snapshot tests | yes |
+| `feilian-tools` | Tool registry and built-in tools | yes |
 | `feilian-skills` | `SKILL.md` parsing/discovery/indexing, agentskills.io compatible | M2 |
-| `feilian-memory` | `MEMORY.md` / `USER.md` read/write and injection | M2 |
-| `feilian-gateway` | Daemon: session authority, RPC server, subagent scheduling, cron, IM bus | M3/M4 |
+| `feilian-memory` | `MEMORY.md` / `USER.md` read/write, threat scan, and injection | M2 |
+| `feilian-gateway` | Daemon: session authority, UDS RPC server, automated reviewer, subagent scheduling, cron, IM bus | M1+ |
+| `feilian-client` | Shared async UDS protocol client for CLI/TUI | M1 |
 | `feilian-im` | IM adapter trait and per-platform implementations | M4 |
 | `feilian-tui` | ratatui client | M1 |
 | `feilian-cli` | `feilian` binary entry (serve/tui/run/config) | yes |
@@ -126,7 +131,7 @@ pub trait Tool: Send + Sync {
 }
 ```
 
-**v1 tool list (cap 15)**: `exec_command`, `apply_patch`, `read_file`, `write_file`,
+**v1 tool list (cap 15)**: `exec_command`, `read_file`, `write_file`, `edit_file`,
 `search_files`, `web_search`, `fetch_url`, `update_plan`, `skills_list`, `skill_view`,
 `skill_manage`, `memory`, `session_search`, `delegate_task`, `cronjob`.
 
@@ -143,7 +148,7 @@ We deserialize codex's `SandboxPolicy` directly (`danger-full-access` / `read-on
 | Scenario | Default policy | Network |
 |---|---|---|
 | `exec_command` (interactive) | `workspace-write` | off |
-| file writes / `apply_patch` | `workspace-write` | — |
+| file writes / `edit_file` | `workspace-write` | — |
 | `web_search` / `fetch_url` | in-process, unsandboxed | on |
 | explicit `/yolo` | `danger-full-access` | on |
 | **unattended (cron / IM)** | `workspace-write` | off, **and no interactive approval** |
@@ -221,6 +226,7 @@ else waits for the next session.
 | `skills` | name, path, description, frontmatter_json, enabled |
 | `memories` | scope, key, content, updated_at |
 | `cron_jobs` | id, name, rrule, prompt, target_json, next_run_at, enabled |
+| `session_plans` | session_id, plan_json, updated_at |
 
 `messages_fts`: FTS5 virtual table backing `session_search`.
 
@@ -275,9 +281,10 @@ commands rejected outright.
 
 ## 15. Clients
 
-- `feilian` (no args) → TUI (ratatui): multiline editing, slash commands, streaming tool output,
+- `feilian` (no args on a TTY) / `feilian tui` → TUI (ratatui): multiline editing, streaming tool output,
   approval prompts, session switching.
-- `feilian run "..."` → headless one-shot, NDJSON or plain text.
+- `feilian run "..."` → headless one-shot, plain text + usage summary.
+- `feilian doctor` / `feilian config` / `feilian prompt dump` → diagnostics and config management.
 - Future desktop clients reuse the same RPC contract.
 
 ## 16. Security model
@@ -293,15 +300,11 @@ commands rejected outright.
 
 | Stage | Contents | Acceptance |
 |---|---|---|
-| **M0** ✅ | Skeleton: workspace + config + protocol + store + provider(chat_completions) + core loop + exec(sandbox) + `feilian run` | On macOS and linux-box, "model runs `ls` and summarizes" works, and the sandbox is proven (write to `/etc` denied, network blocked) |
-M0 was verified on both platforms on 2026-12-07: a live tool call ran under
-Seatbelt on macOS and under bwrap on `linux-box`, and the sandbox tests (including the
-unsandboxed control) pass on both.
-
-| **M1** (nearly done) | daemon split ✅ + event log ✅ + TUI ✅ + approval (3 layers) ✅ + history replay ✅ | Kill the TUI, reconnect; session and output resume from where they stopped |
-| **M2** | Skills + memory + system prompt assembly + compaction | After compaction, the agent still recalls early conclusions correctly |
-| **M3** | Daemon split + UDS RPC + multiple clients + subagents | Two clients watch one session without stepping on each other |
-| **M4** | cron + IM (Telegram first) | An unattended scheduled task runs, and dangerous commands are rejected |
+| **M0** ✅ | Skeleton: workspace + protocol + store + provider(chat_completions) + core loop + exec(sandbox) + `feilian run` | On macOS and linux-box, "model runs `ls` and summarizes" works, and the sandbox is proven (write to `/etc` denied, network blocked) |
+| **M1** ✅ | Daemon split + event log + TUI + 3-layer approval + history replay | Kill the TUI, reconnect; session and output resume from where they stopped |
+| **M2** (in progress) | Config + multi-wire providers + core file/search/web tools + skills/memory + two-stage compaction | Read/edit/search tools, prompt caching, and two-stage compaction survive long sessions |
+| **M3** | Multi-client broadcast + interruption triad (`steer`/`redirect`) + subagents (`delegate_task`) | Two clients watch one session without stepping on each other |
+| **M4** | cron + IM (Telegram first, then Feishu/Lark) | An unattended scheduled task runs, and dangerous commands are rejected |
 | **M5** | Packaging: macOS signing/notarization, Linux distribution, auto-update | One command on a clean machine, `feilian` works |
 
 ## 18. Risks
@@ -317,13 +320,10 @@ unsandboxed control) pass on both.
 
 ## 19. Open items
 
-Decided on 2026-12-07: D1–D8 (§2).
+Decided on 2026-12-07: D1–D9 (§2).
 
-Not blocking M0:
+Not blocking M2:
 
-- **Branding**: is `feilian` / 飞廉 final? The binary name appears in PATH, install scripts, and
-  package managers — cheaper to settle early.
 - **i18n**: public product may need zh-CN / en. Hermes' five-level fallback is a cautionary tale;
   at most two locales.
 - **Telemetry**: off by default is non-negotiable; whether to offer opt-in anonymous metrics is open.
-- **M0 task breakdown**: §17 defines the stage; issue-level breakdown happens when work starts.

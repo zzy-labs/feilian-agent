@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 feilian-approval.workspace = true
+feilian-config.workspace = true
 feilian-core.workspace = true
 feilian-exec.workspace = true
 feilian-protocol.workspace = true

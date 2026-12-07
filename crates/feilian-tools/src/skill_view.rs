@@ -18,7 +18,6 @@ impl Tool for SkillView {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "skill_view".to_owned(),
-            // Wording follows Claude Code's SkillTool prompt.
             description: "Execute a skill within the main conversation.\n\n\
                           When users ask you to perform tasks, check if any of the available \
                           skills match. Skills provide specialized capabilities and domain \
@@ -44,6 +43,14 @@ impl Tool for SkillView {
                 "required": ["name"]
             }),
         }
+    }
+
+    fn is_read_only(&self, _arguments: &Value) -> bool {
+        true
+    }
+
+    fn is_concurrency_safe(&self, _arguments: &Value) -> bool {
+        true
     }
 
     fn call<'a>(

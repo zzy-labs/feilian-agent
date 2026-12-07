@@ -4,31 +4,101 @@
 //! tool ships in every request, so a tool is a permanent token cost, not a
 //! one-time feature.
 //!
-//! Tools are `dyn`-dispatched and return boxed futures rather than using
-//! `async fn` in a trait, because the registry stores them heterogeneously.
+//! Tools expose `is_read_only`, `is_concurrency_safe`, and `available`
+//! metadata so the core loop can batch read-only calls concurrently while
+//! keeping side-effecting calls serial.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 use feilian_provider::ToolDefinition;
 use serde_json::Value;
 
+mod edit_file;
 mod exec_command;
+mod fs_common;
 mod memory;
+mod read_file;
+mod search_files;
+mod session_search;
 mod skill_view;
+mod update_plan;
+mod web;
+mod write_file;
 
+#[cfg(test)]
+mod tests;
+
+pub use edit_file::EditFile;
 pub use exec_command::ExecCommand;
 pub use memory::Memory;
+pub use read_file::ReadFile;
+pub use search_files::SearchFiles;
+pub use session_search::SessionSearch;
 pub use skill_view::SkillView;
+pub use update_plan::{PlanItem, PlanStatus, UpdatePlan};
+pub use web::{FetchUrl, WebSearch};
+pub use write_file::WriteFile;
+
+/// Per-session cache of read file paths and their last observed modified timestamp.
+pub type ReadFileCache = Arc<Mutex<HashMap<PathBuf, Option<SystemTime>>>>;
 
 /// Everything a tool may need about the session it runs in.
 pub struct ToolContext {
     /// The writable workspace; also the sandbox root for command execution.
     pub workspace: PathBuf,
-    /// Persistence for the tools that read or write memory and skills.
+    /// Active session identifier for per-session state (plans, lineage).
+    pub session_id: String,
+    /// Persistence for tools that read or write memory, skills, history, or plans.
     pub store: Arc<feilian_store::Store>,
+    /// Tracks files read in this session and their last observed mtime.
+    pub read_files: ReadFileCache,
+    /// Shared HTTP client for web tools (redirect policy disabled for SSRF checks).
+    pub http_client: reqwest::Client,
+    /// Optional custom JSON search endpoint for `web_search`.
+    pub search_endpoint: Option<String>,
+    /// Optional API key for `search_endpoint`.
+    pub search_api_key: Option<String>,
+}
+
+impl ToolContext {
+    pub fn new(
+        workspace: impl Into<PathBuf>,
+        session_id: impl Into<String>,
+        store: Arc<feilian_store::Store>,
+    ) -> Self {
+        let http_client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(concat!("feilian/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+
+        Self {
+            workspace: workspace.into(),
+            session_id: session_id.into(),
+            store,
+            read_files: Arc::new(Mutex::new(HashMap::new())),
+            http_client,
+            search_endpoint: None,
+            search_api_key: None,
+        }
+    }
+
+    pub fn with_read_files(mut self, read_files: ReadFileCache) -> Self {
+        self.read_files = read_files;
+        self
+    }
+
+    pub fn with_web_search(mut self, endpoint: Option<String>, api_key: Option<String>) -> Self {
+        self.search_endpoint = endpoint;
+        self.search_api_key = api_key;
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +152,21 @@ pub type Result<T> = std::result::Result<T, ToolError>;
 pub trait Tool: Send + Sync {
     fn definition(&self) -> ToolDefinition;
 
+    /// True when the tool does not mutate workspace or persistent state.
+    fn is_read_only(&self, _arguments: &Value) -> bool {
+        false
+    }
+
+    /// True when consecutive invocations may safely run concurrently.
+    fn is_concurrency_safe(&self, _arguments: &Value) -> bool {
+        false
+    }
+
+    /// Gate exposure based on the active session context.
+    fn available(&self, _ctx: &ToolContext) -> bool {
+        true
+    }
+
     fn call<'a>(
         &'a self,
         ctx: &'a ToolContext,
@@ -100,10 +185,18 @@ impl ToolRegistry {
         Self::default()
     }
 
-    /// The M0 tool set. Adding to this list is a deliberate cost decision.
+    /// Core v1 tool set (11 tools, comfortably within the 15-tool cap).
     pub fn with_builtins() -> Self {
         let mut registry = Self::new();
         registry.register(Box::new(ExecCommand));
+        registry.register(Box::new(ReadFile));
+        registry.register(Box::new(WriteFile));
+        registry.register(Box::new(EditFile));
+        registry.register(Box::new(SearchFiles));
+        registry.register(Box::new(WebSearch));
+        registry.register(Box::new(FetchUrl));
+        registry.register(Box::new(UpdatePlan));
+        registry.register(Box::new(SessionSearch));
         registry.register(Box::new(Memory));
         registry.register(Box::new(SkillView));
         registry
@@ -115,6 +208,19 @@ impl ToolRegistry {
 
     pub fn definitions(&self) -> Vec<ToolDefinition> {
         self.tools.iter().map(|tool| tool.definition()).collect()
+    }
+
+    pub fn definitions_for(&self, ctx: &ToolContext) -> Vec<ToolDefinition> {
+        self.tools
+            .iter()
+            .filter(|tool| tool.available(ctx))
+            .map(|tool| tool.definition())
+            .collect()
+    }
+
+    pub fn is_concurrency_safe(&self, name: &str, arguments: &Value) -> bool {
+        self.get(name)
+            .is_some_and(|tool| tool.is_concurrency_safe(arguments))
     }
 
     pub fn get(&self, name: &str) -> Option<&dyn Tool> {
@@ -151,33 +257,4 @@ pub(crate) fn required_str<'a>(tool: &str, arguments: &'a Value, field: &str) ->
                 format!("missing required string field '{field}'"),
             )),
         })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn builtin_registry_exposes_exec_command() {
-        let registry = ToolRegistry::with_builtins();
-        let definitions = registry.definitions();
-        let names: Vec<&str> = definitions.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, vec!["exec_command", "memory", "skill_view"]);
-        assert!(registry.get("exec_command").is_some());
-        assert!(registry.get("missing").is_none());
-    }
-
-    #[tokio::test]
-    async fn unknown_tool_is_an_error() {
-        let registry = ToolRegistry::with_builtins();
-        let ctx = ToolContext {
-            workspace: std::env::temp_dir(),
-            store: Arc::new(feilian_store::Store::open_in_memory().expect("store")),
-        };
-        assert!(matches!(
-            registry.execute(&ctx, "nope", json!({})).await,
-            Err(ToolError::UnknownTool(_))
-        ));
-    }
 }
