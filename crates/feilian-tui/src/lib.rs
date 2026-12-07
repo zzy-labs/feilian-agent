@@ -5,7 +5,7 @@
 //! Anything that can be tested without a terminal is tested that way.
 
 use feilian_client::Client;
-use feilian_protocol::{ServerEvent, SessionInfo, TurnSummary};
+use feilian_protocol::{ServerEvent, SessionInfo, StoredMessage, TurnSummary};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout};
 use ratatui::text::{Line, Text};
@@ -156,6 +156,8 @@ pub async fn run() -> Result<()> {
         session_id: session.id.clone(),
         ..AppState::default()
     };
+    // Rebuild what happened before this client connected.
+    state.entries = load_entries(&mut client, &session.id).await;
     state.push_status(format!("session {}", session.id));
 
     let (key_tx, mut key_rx) = mpsc::unbounded_channel::<Event>();
@@ -202,6 +204,51 @@ type DoneMessage = std::result::Result<(Client, TurnSummary), feilian_client::Cl
 enum SessionUpdate {
     Created(SessionInfo),
     Listed(Vec<SessionInfo>),
+    /// Rebuilt transcript for a session the user just switched to.
+    History(Vec<Entry>),
+}
+
+/// Turn stored message bodies back into transcript entries.
+///
+/// The bodies are the JSON form of the provider's message model. Parsing them
+/// here (rather than in the protocol crate) keeps display concerns out of the
+/// wire contract.
+fn entries_from_messages(messages: &[StoredMessage]) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    for message in messages {
+        let value: serde_json::Value = match serde_json::from_str(&message.content) {
+            Ok(value) => value,
+            Err(_) => continue,
+        };
+        let text = value
+            .get("content")
+            .and_then(|content| content.as_str())
+            .unwrap_or_default();
+
+        match message.role.as_str() {
+            "user" => entries.push(Entry::User(text.to_owned())),
+            "assistant" if !text.is_empty() => {
+                entries.push(Entry::Assistant(text.to_owned()));
+            }
+            "tool" => {
+                let first_line = text.lines().next().unwrap_or_default();
+                entries.push(Entry::Status(format!(
+                    "tool: {}",
+                    truncate_preview(first_line)
+                )));
+            }
+            _ => {}
+        }
+    }
+    entries
+}
+
+async fn load_entries(client: &mut Client, session_id: &str) -> Vec<Entry> {
+    match client.messages(session_id).await {
+        Ok(messages) => entries_from_messages(&messages),
+        // A missing history is not worth failing the UI over.
+        Err(_) => Vec::new(),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -354,6 +401,17 @@ async fn event_loop(
                     SessionUpdate::Created(session) => {
                         state.begin_session(session.id.clone(), format!("new session {}", session.id));
                     }
+                    SessionUpdate::History(entries) => {
+                        // Keep the one-line "switched to …" note above the replay.
+                        let note = match state.entries.first() {
+                            Some(Entry::Status(text)) => Some(text.clone()),
+                            _ => None,
+                        };
+                        state.entries = entries;
+                        if let Some(text) = note {
+                            state.entries.insert(0, Entry::Status(text));
+                        }
+                    }
                     SessionUpdate::Listed(sessions) => {
                         let next = sessions
                             .iter()
@@ -361,7 +419,18 @@ async fn event_loop(
                             .map(|session| (session.id.clone(), session.title.clone()));
                         state.sessions = sessions;
                         match next {
-                            Some((id, title)) => state.begin_session(id, format!("switched to {title}")),
+                            Some((id, title)) => {
+                                state.begin_session(id.clone(), format!("switched to {title}"));
+                                let updates = session_tx.clone();
+                                tokio::spawn(async move {
+                                    if let Ok(mut control) = Client::connect_default().await
+                                        && let Ok(messages) = control.messages(&id).await
+                                    {
+                                        let _ = updates
+                                            .send(SessionUpdate::History(entries_from_messages(&messages)));
+                                    }
+                                });
+                            }
                             None => state.push_status("no other session to switch to"),
                         }
                     }
@@ -447,6 +516,44 @@ fn draw(frame: &mut Frame, state: &AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_messages_rebuild_a_transcript() {
+        let messages = vec![
+            StoredMessage {
+                seq: 1,
+                role: "user".to_owned(),
+                content: r#"{"role":"user","content":"hello"}"#.to_owned(),
+            },
+            StoredMessage {
+                seq: 2,
+                role: "assistant".to_owned(),
+                content: r#"{"role":"assistant","content":"hi there"}"#.to_owned(),
+            },
+            StoredMessage {
+                seq: 3,
+                role: "tool".to_owned(),
+                content: r#"{"role":"tool","tool_call_id":"x","content":"exit_code: 0"}"#
+                    .to_owned(),
+            },
+        ];
+
+        let entries = entries_from_messages(&messages);
+        assert_eq!(entries[0], Entry::User("hello".to_owned()));
+        assert_eq!(entries[1], Entry::Assistant("hi there".to_owned()));
+        assert!(matches!(entries[2], Entry::Status(ref text) if text.contains("exit_code")));
+    }
+
+    #[test]
+    fn assistant_messages_without_text_are_skipped() {
+        let messages = vec![StoredMessage {
+            seq: 1,
+            role: "assistant".to_owned(),
+            content: r#"{"role":"assistant","tool_calls":[{"id":"a","name":"exec_command","arguments":"{}"}]}"#
+                .to_owned(),
+        }];
+        assert!(entries_from_messages(&messages).is_empty());
+    }
 
     #[test]
     fn streaming_text_moves_into_the_transcript_when_finished() {

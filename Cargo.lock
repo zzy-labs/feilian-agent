@@ -393,6 +393,7 @@ dependencies = [
  "feilian-client",
  "feilian-protocol",
  "ratatui",
+ "serde_json",
  "thiserror",
  "tokio",
 ]

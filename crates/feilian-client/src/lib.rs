@@ -104,6 +104,25 @@ impl Client {
         }
     }
 
+    /// Full message history of a session, oldest first.
+    pub async fn messages(
+        &mut self,
+        session_id: &str,
+    ) -> Result<Vec<feilian_protocol::StoredMessage>> {
+        match self
+            .call(Request::SessionMessages {
+                session_id: session_id.to_owned(),
+            })
+            .await?
+        {
+            Response::Messages { messages } => Ok(messages),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
     /// Replay persisted events from `from_seq` (inclusive).
     pub async fn events_since(
         &mut self,

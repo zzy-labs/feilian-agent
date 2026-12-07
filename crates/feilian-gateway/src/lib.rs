@@ -371,6 +371,20 @@ impl Gateway {
                 }
             },
 
+            Request::SessionMessages { session_id } => {
+                let messages = self
+                    .store
+                    .messages(&session_id)?
+                    .into_iter()
+                    .map(|message| feilian_protocol::StoredMessage {
+                        seq: message.seq,
+                        role: message.role,
+                        content: message.content,
+                    })
+                    .collect();
+                write_json(writer, &Response::Messages { messages });
+            }
+
             Request::SessionEvents {
                 session_id,
                 from_seq,

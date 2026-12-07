@@ -13,5 +13,6 @@ workspace = true
 feilian-client.workspace = true
 feilian-protocol.workspace = true
 ratatui = { workspace = true }
+serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

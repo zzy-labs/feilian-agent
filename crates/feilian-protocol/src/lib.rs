@@ -36,6 +36,11 @@ pub enum Request {
         session_id: String,
         prompt: String,
     },
+    /// Messages of a session, oldest first. Used to rebuild a transcript after
+    /// a restart; the event log only carries deltas.
+    SessionMessages {
+        session_id: String,
+    },
     /// Replay persisted events from `from_seq` (inclusive).
     SessionEvents {
         session_id: String,
@@ -79,6 +84,9 @@ pub enum Response {
     Interrupted,
     /// The approval answer was recorded.
     ApprovalRecorded,
+    Messages {
+        messages: Vec<StoredMessage>,
+    },
     Error {
         message: String,
     },
@@ -99,6 +107,16 @@ pub struct TurnSummary {
     pub text: String,
     pub steps: usize,
     pub tools_run: usize,
+}
+
+/// A persisted message, as returned by `SessionMessages`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredMessage {
+    pub seq: i64,
+    /// `user`, `assistant`, `tool`, or `system`.
+    pub role: String,
+    /// The stored message body: JSON produced from the provider message model.
+    pub content: String,
 }
 
 /// A persisted event, as returned by replay.

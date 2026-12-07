@@ -298,7 +298,7 @@ M0 was verified on both platforms on 2026-12-07: a live tool call ran under
 Seatbelt on macOS and under bwrap on `linux-box`, and the sandbox tests (including the
 unsandboxed control) pass on both.
 
-| **M1** (in progress) | daemon split ✅ + event log ✅ + TUI + approval + FTS search | Kill the TUI, reconnect; session and output resume from where they stopped |
+| **M1** (nearly done) | daemon split ✅ + event log ✅ + TUI ✅ + approval (3 layers) ✅ + history replay ✅ | Kill the TUI, reconnect; session and output resume from where they stopped |
 | **M2** | Skills + memory + system prompt assembly + compaction | After compaction, the agent still recalls early conclusions correctly |
 | **M3** | Daemon split + UDS RPC + multiple clients + subagents | Two clients watch one session without stepping on each other |
 | **M4** | cron + IM (Telegram first) | An unattended scheduled task runs, and dangerous commands are rejected |
