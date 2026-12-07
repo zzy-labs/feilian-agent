@@ -10,18 +10,5 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-anyhow.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
-
-codex-protocol.workspace = true
-codex-sandboxing.workspace = true
-codex-utils-path-uri.workspace = true
-codex-utils-pty.workspace = true
-
-# Not used directly. These force the prerelease versions codex's own Cargo.lock
-# uses: the dependency spec is `^0.3.0-alpha.4`, which also matches the later
-# stable `0.3.0`, and the stable release does not compile against this graph.
-# Referenced here because a `[patch]` cannot pin a registry version.
-rama-error = "=0.3.0-alpha.4"
-rama-macros = "=0.3.0-alpha.4"
+tokio = { workspace = true, features = ["process"] }

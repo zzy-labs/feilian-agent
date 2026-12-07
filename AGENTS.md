@@ -9,8 +9,9 @@ Deeper material lives in `docs/`; this file is the short version that must stay 
 ## What this is
 
 Feilian Agent: a local AI agent for macOS and Linux, written in Rust, shipped as a single binary.
-`feilian serve` runs the daemon (the session authority); `feilian` is the thin client. Code
-execution and sandboxing reuse foundation crates from codex; the agent loop is ours.
+`feilian serve` runs the daemon (the session authority); `feilian` is the thin client. Codex is a
+reference for policy vocabulary and tool-shape, not a dependency: the sandbox and the agent loop are
+ours (ADR 0001).
 
 - Architecture and decisions: `docs/architecture.md`
 - Research that drove those decisions: `docs/research/`
@@ -41,7 +42,7 @@ crates/
   feilian-config     layered config, profiles, FEILIAN_HOME
   feilian-store      SQLite + FTS5, migrations, repositories
   feilian-provider   LLM wires (responses / chat_completions / anthropic_messages)
-  feilian-exec       sandboxed process execution (wraps codex-sandboxing)
+  feilian-exec       sandboxed process execution (own seatbelt/bwrap launchers)
   feilian-skills     SKILL.md discovery, parsing, indexing
   feilian-memory     MEMORY.md / USER.md
   feilian-tools      tool registry and built-in tools
@@ -87,9 +88,9 @@ in production paths (tests are exempt via `clippy.toml`). A panic in the daemon 
 that started it — otherwise `join!`. Long-lived tasks take a `CancellationToken` and exit on
 cancel; nothing spawns detached work that the session cannot stop.
 
-**Processes.** All child processes go through `feilian-exec`. Never call `std::process::Command`
-from another crate, and never hand-build `sandbox-exec` / `bwrap` arguments — that is exactly what
-`codex-sandboxing` is for.
+**Processes.** All child processes go through `feilian-exec`; `clippy.toml` bans `Command::new`
+elsewhere. `feilian-exec` owns the platform sandbox arguments (`sandbox-exec` / `bwrap`) and is the
+only crate carrying `#[allow(clippy::disallowed_methods)]`.
 
 **Size.** Files ≤ 800 lines, functions ≤ 100 lines, nesting ≤ 4. Growth past that means the module
 is doing two jobs; split it instead of ratcheting the limit.
@@ -145,8 +146,8 @@ treat them as a published API even while we are pre-1.0.
 
 ## Dependencies
 
-- codex foundation crates come from git **pinned to a commit rev**. Upgrades are their own PR that
-  updates `Cargo.lock` and reruns `just deny`.
+- We do not link codex crates (ADR 0001). Borrowing code from codex means copying it into our tree
+  with an attribution comment and an entry in the commit message — not adding a git dependency.
 - Before adding a crate: can std do it? Does an existing dependency already cover it? Is its license
   on the `deny.toml` allowlist?
 - Avoid dependencies that need a C/C++ toolchain. If unavoidable, document the per-platform build

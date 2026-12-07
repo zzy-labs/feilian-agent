@@ -1,6 +1,6 @@
 # ADR 0001: How much of codex's sandbox do we actually embed?
 
-- Status: **accepted** — option C, implementation not started
+- Status: **resolved** — option B implemented; C abandoned
 - Date: 2026-12-07
 - Related: architecture D1, AGENTS.md invariant 4
 
@@ -48,8 +48,21 @@ audit indefinitely and depends on a third party's roadmap.
 
 ## Decision
 
-**C** — fork `codex-sandboxing`, make `codex-network-proxy` optional behind a default-on feature,
-and offer the gate upstream.
+**B** — own a thin sandbox layer (implemented 2026-12-07).
+
+Option C was accepted first and then abandoned before implementation. Measuring the work changed
+the trade: 33 production references across 7 files plus ~72 in tests, a fork to rebase, and an
+upstream feature gate that openai/codex does not currently want. Against that, the surface we
+actually need is two platform launchers — `sandbox-exec` plus a profile, and `bwrap` plus eleven
+flags — with no managed networking, no approval plumbing, and no proxy injection.
+
+Outcome: `feilian-exec` now has **18 transitive dependencies** (tokio + thiserror), every advisory
+ignore was deleted from `deny.toml`, and both platform backends are covered by tests.
+
+### Abandoned option C
+
+Fork `codex-sandboxing`, make `codex-network-proxy` optional behind a default-on feature, and offer
+the gate upstream.
 
 Fork: `zzy-labs/codex` (created 2026-12-07), branch `feilian/optional-managed-network`.
 Our build depends on the fork with `default-features = false`.

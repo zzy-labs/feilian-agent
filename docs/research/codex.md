@@ -182,6 +182,15 @@ So the foundation is consumable, the cost is bounded, and the two frictions abov
 surface as far as dependency resolution goes. What remains unknown is only the runtime adapter
 (constructing `SandboxTransformRequest` and driving `spawn_process`), which is M0 work.
 
+## 8.1 What we actually ended up doing
+
+The study above recommended reusing these crates. In practice `codex-sandboxing` hard-depends on
+`codex-network-proxy`, which drags `rama` → `hickory-proto 0.25.2` into the binary with 17 open
+advisories. ADR 0001 records the decision: we kept codex as a **reference** (policy vocabulary,
+`ToolDefinition` shape, event model) and implemented the sandbox ourselves. The friction documented
+in §8 — patches not propagating, prerelease pins, workspace-wide resolution — is moot now that no
+codex crate is linked.
+
 ## 9. Rules of engagement
 
 1. **Never depend on `codex-core` internals** (`session` is `pub(crate)`). If we ever need the full

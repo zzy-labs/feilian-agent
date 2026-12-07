@@ -14,7 +14,7 @@ hermes-agent: sessions, skills, memory, subagents, scheduled tasks, IM integrati
 
 | # | Decision | Outcome |
 |---|---|---|
-| D1 | codex reuse | **Foundation crates only, agent loop is ours** (`codex-protocol` / `tools` / `sandboxing` / `shell-command` / `execpolicy` / `apply-patch`) |
+| D1 | codex reuse | **Reference, not dependency.** Codex informs our sandbox policy vocabulary, tool definition shape, and event model; `feilian-exec` implements the sandbox itself (ADR 0001). No codex crate is linked |
 | D2 | Product shape | **daemon + thin clients**; the daemon is the single session authority |
 | D3 | v1 scope | Session persistence + FTS, skills, long-term memory, parallel subagents, cron, IM gateway |
 | D4 | Priorities | Single-binary distribution / performance, security isolation, public product |
@@ -154,18 +154,21 @@ nobody answered is a security incident by design, not a fallback.
 execpolicy reuses `codex-execpolicy`'s Starlark prefix rules, including "allow once, persist as a
 rule".
 
-### 7.3 Single binary and the sandbox helper
+### 7.3 Implementation
 
-On Linux, `codex-sandboxing` re-executes itself through an arg0 helper. We pass our own executable
-as `codex_linux_sandbox_exe` and add a hidden dispatch branch at the top of `main`:
+`feilian-exec` builds the launcher itself (ADR 0001):
 
-```rust
-if arg0_is("codex-linux-sandbox") { return codex_linux_sandbox::linux_run_main(); }
-```
+| Platform | Launcher | Enforcement |
+|---|---|---|
+| macOS | `/usr/bin/sandbox-exec -p <profile>` | Seatbelt, profile derived from codex's `.sbpl` (Apache-2.0, attributed) |
+| Linux | `bwrap` | `/` read-only, workspace bind-mounted writable, fresh `/tmp`, `--unshare-net` |
 
-No second binary to ship. **M0 must prove it**: assert seatbelt is effective on macOS (write to
-`/etc` denied) and bwrap is effective on Linux (read-only `/proc`, no network). Silent downgrade
-is not acceptable.
+No second binary and no arg0 helper trick. A missing launcher (`sandbox-exec`, or `bwrap` and
+usable user namespaces) is a hard error, not a fallback.
+
+Enforcement is proven by tests, not assumed: a write outside the workspace must fail **and** the
+same command must succeed unsandboxed. Without the control, a broken path looks identical to a
+working sandbox.
 
 ## 8. Model access
 
