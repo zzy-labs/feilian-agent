@@ -6,7 +6,10 @@
 
 use std::path::{Path, PathBuf};
 
-use feilian_protocol::{PROTOCOL_VERSION, Request, Response, ServerEvent, SessionInfo};
+use feilian_protocol::{
+    MemorySnapshot, PROTOCOL_VERSION, Request, Response, ServerEvent, SessionInfo, SkillDetail,
+    SkillSummary, WebSettingsUpdate, WebSettingsView,
+};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
@@ -433,6 +436,115 @@ impl Client {
             .await?
         {
             Response::ModeUpdated { mode } => Ok(mode),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
+    pub async fn settings_get(&mut self) -> Result<WebSettingsView> {
+        match self.call(Request::SettingsGet).await? {
+            Response::Settings { settings } => Ok(settings),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
+    pub async fn settings_update(&mut self, update: WebSettingsUpdate) -> Result<WebSettingsView> {
+        match self.call(Request::SettingsUpdate { update }).await? {
+            Response::Settings { settings } => Ok(settings),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
+    pub async fn skills_list(&mut self) -> Result<Vec<SkillSummary>> {
+        match self.call(Request::SkillsList).await? {
+            Response::Skills { skills } => Ok(skills),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
+    pub async fn skill_get(&mut self, name: &str) -> Result<SkillDetail> {
+        match self
+            .call(Request::SkillGet {
+                name: name.to_owned(),
+            })
+            .await?
+        {
+            Response::Skill { skill } => Ok(skill),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
+    pub async fn skill_set_enabled(&mut self, name: &str, enabled: bool) -> Result<bool> {
+        match self
+            .call(Request::SkillSetEnabled {
+                name: name.to_owned(),
+                enabled,
+            })
+            .await?
+        {
+            Response::SkillUpdated { enabled, .. } => Ok(enabled),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
+    pub async fn memory_list(&mut self) -> Result<MemorySnapshot> {
+        match self.call(Request::MemoryList).await? {
+            Response::Memory { snapshot } => Ok(snapshot),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
+    pub async fn memory_set(
+        &mut self,
+        scope: &str,
+        key: &str,
+        content: &str,
+    ) -> Result<MemorySnapshot> {
+        match self
+            .call(Request::MemorySet {
+                scope: scope.to_owned(),
+                key: key.to_owned(),
+                content: content.to_owned(),
+            })
+            .await?
+        {
+            Response::Memory { snapshot } => Ok(snapshot),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
+    pub async fn memory_remove(&mut self, scope: &str, key: &str) -> Result<MemorySnapshot> {
+        match self
+            .call(Request::MemoryRemove {
+                scope: scope.to_owned(),
+                key: key.to_owned(),
+            })
+            .await?
+        {
+            Response::Memory { snapshot } => Ok(snapshot),
             Response::Error { message } => Err(ClientError::Daemon(message)),
             other => Err(ClientError::Daemon(format!(
                 "unexpected response: {other:?}"

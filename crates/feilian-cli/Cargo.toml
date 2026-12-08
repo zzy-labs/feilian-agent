@@ -24,6 +24,7 @@ feilian-skills.workspace = true
 feilian-protocol.workspace = true
 feilian-store.workspace = true
 feilian-tui.workspace = true
+feilian-web.workspace = true
 tokio.workspace = true
 toml.workspace = true
 tracing.workspace = true

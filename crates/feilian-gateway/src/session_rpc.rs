@@ -84,12 +84,13 @@ impl Gateway {
         interactive: Option<bool>,
         writer: &mpsc::UnboundedSender<String>,
     ) -> Result<()> {
-        let mode = self.model.approval_mode;
+        let current = self.current_model();
+        let mode = current.approval_mode;
         let session = self.store.create_session(NewSession {
             title,
             cwd,
-            provider: Some(self.model.base_url.clone()),
-            model: Some(self.model.model.clone()),
+            provider: Some(current.base_url),
+            model: Some(current.model),
             parent_id: None,
         })?;
         if let Ok(mut modes) = self.session_modes.lock() {

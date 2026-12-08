@@ -17,7 +17,7 @@ use tracing::Instrument;
 
 use crate::approver::ClientApprover;
 use crate::subagent::GatewaySubagentRunner;
-use crate::{Gateway, Result, write_json};
+use crate::{Gateway, ModelConfig, Result, write_json};
 
 static NEXT_TURN_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -79,8 +79,9 @@ impl Gateway {
             tracing::warn!(session_id = %session_id, error = %error, "compaction failed");
         }
 
+        let model = self.current_model();
         let effective_prompt: Cow<'_, str> = if is_top_level
-            && let Some(home) = &self.model.home
+            && let Some(home) = &model.home
             && let Some(crash) = feilian_config::diagnostics::take_pending_crash_notice(home)
         {
             tracing::info!(
@@ -133,7 +134,8 @@ impl Gateway {
         control: Arc<TurnControl>,
         subagent_origin: Option<(u64, mpsc::UnboundedSender<String>)>,
     ) -> Agent<ModelClient> {
-        let variant = feilian_prompts::Variant::for_provider(&self.model.provider);
+        let model = self.current_model();
+        let variant = feilian_prompts::Variant::for_provider(&model.provider);
         let prompt_context = feilian_prompts::PromptContext {
             os: std::env::consts::OS.to_owned(),
             shell: std::env::var("SHELL")
@@ -145,14 +147,14 @@ impl Gateway {
                 })
                 .unwrap_or_else(|| "sh".to_owned()),
             workspace: workspace.display().to_string(),
-            model: self.model.model.clone(),
+            model: model.model.clone(),
             persona: feilian_config::read_persona(),
         };
 
         let system_blocks = match feilian_prompts::system(&prompt_context, variant) {
             Ok(mut rendered) => {
-                self.append_skills(&mut rendered, variant);
-                self.append_memory(&mut rendered, variant);
+                self.append_skills(&mut rendered, variant, &model);
+                self.append_memory(&mut rendered, variant, &model);
                 rendered
                     .sections
                     .into_iter()
@@ -189,57 +191,54 @@ impl Gateway {
         });
 
         let mut agent = Agent::new(
-            ModelClient::new(self.model.wire, &self.model.base_url, &self.model.api_key),
+            ModelClient::new(model.wire, &model.base_url, &model.api_key),
             ToolRegistry::with_builtins(),
             Arc::clone(&self.store),
             workspace,
-            self.model.model.clone(),
+            model.model.clone(),
         )
         .with_network(feilian_config::sandbox_network(
-            &feilian_config::feilian_home(),
+            model
+                .home
+                .as_deref()
+                .unwrap_or(&feilian_config::feilian_home()),
         ))
         .with_egress(self.egress.clone())
-        .with_max_steps(self.model.max_steps)
-        .with_compact_threshold(self.model.compact_trigger_messages)
+        .with_max_steps(model.max_steps)
+        .with_compact_threshold(model.compact_trigger_messages)
         .with_compaction_budget(
-            self.model.context_window,
-            self.model.compact_trigger_percent,
-            self.model.microcompact_keep_recent,
+            model.context_window,
+            model.compact_trigger_percent,
+            model.microcompact_keep_recent,
         )
         .with_read_files(read_files)
-        .with_web_search(
-            self.model.search_endpoint.clone(),
-            self.model.search_api_key.clone(),
-        )
-        .with_memory_budgets(self.model.memory_budgets)
-        .with_hooks(self.model.hooks.clone())
+        .with_web_search(model.search_endpoint.clone(), model.search_api_key.clone())
+        .with_memory_budgets(model.memory_budgets)
+        .with_hooks(model.hooks.clone())
         .with_turn_control(control)
         .with_subagent(0, Some(subagent_runner))
         .with_system_blocks(system_blocks)
         .with_prompt_cache_key(session_id)
         .with_approver(Arc::new(ClientApprover {
-            policy: Policy::with_rules(
-                self.model.allow_rules.clone(),
-                self.model.deny_rules.clone(),
-            ),
+            policy: Policy::with_rules(model.allow_rules.clone(), model.deny_rules.clone()),
             approvals: Arc::clone(&self.approvals),
             writer: writer.clone(),
-            judge: self.judge.clone(),
+            judge: self.current_judge(),
             mode: self
                 .session_modes
                 .lock()
                 .ok()
                 .and_then(|modes| modes.get(session_id).copied())
-                .unwrap_or(self.model.approval_mode),
+                .unwrap_or(model.approval_mode),
             sandboxed: feilian_exec::sandbox_available(),
             interactive: self
                 .interactive_sessions
                 .lock()
                 .map(|sessions| sessions.contains(session_id))
                 .unwrap_or(false),
-            timeout: std::time::Duration::from_secs(self.model.approval_timeout_secs),
+            timeout: std::time::Duration::from_secs(model.approval_timeout_secs),
         }));
-        if let Some(home) = &self.model.home {
+        if let Some(home) = &model.home {
             agent = agent.with_homes(home.clone(), home.join("skills"));
         }
         agent
@@ -353,6 +352,7 @@ impl Gateway {
         &self,
         rendered: &mut feilian_prompts::Rendered,
         variant: feilian_prompts::Variant,
+        model: &ModelConfig,
     ) {
         let Ok(skills) = self.store.list_skills(true) else {
             return;
@@ -365,7 +365,7 @@ impl Gateway {
             .map(|skill| (skill.name.clone(), skill.description.clone()))
             .collect();
         if let Ok(section) =
-            feilian_prompts::skills_with_budget(&index, Some(self.model.context_window), variant)
+            feilian_prompts::skills_with_budget(&index, Some(model.context_window), variant)
         {
             rendered.push_section("skills", section.text(), false);
         }
@@ -375,9 +375,10 @@ impl Gateway {
         &self,
         rendered: &mut feilian_prompts::Rendered,
         variant: feilian_prompts::Variant,
+        model: &ModelConfig,
     ) {
-        let entries = feilian_memory::prompt_entries(&self.store, &self.model.memory_budgets)
-            .unwrap_or_default();
+        let entries =
+            feilian_memory::prompt_entries(&self.store, &model.memory_budgets).unwrap_or_default();
         if entries.is_empty() {
             return;
         }

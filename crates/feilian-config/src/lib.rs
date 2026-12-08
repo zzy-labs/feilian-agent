@@ -11,11 +11,13 @@ use serde::{Deserialize, Serialize};
 pub mod diagnostics;
 pub mod im;
 pub mod secrets;
+pub mod web;
 
 pub use im::{
     FeishuConfig, ImSection, ResolvedFeishuConfig, ResolvedTelegramConfig, TelegramConfig,
     resolve_feishu, resolve_telegram,
 };
+pub use web::{ResolvedWebConfig, resolve_web};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -37,6 +39,8 @@ pub enum ConfigError {
         field: &'static str,
         hint: String,
     },
+    #[error("invalid web setting `{field}`: {reason}")]
+    InvalidWebSetting { field: &'static str, reason: String },
     #[error("invalid persona: {0}")]
     InvalidPersona(String),
     #[error("keychain error: {0}")]
@@ -239,6 +243,16 @@ pub struct WebSection {
     pub search_endpoint: Option<String>,
     #[serde(default)]
     pub search_api_key_env: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub listen_addr: Option<String>,
+    #[serde(default)]
+    pub access_team_domain: Option<String>,
+    #[serde(default)]
+    pub access_aud: Option<String>,
+    #[serde(default)]
+    pub public_origin: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -446,9 +460,23 @@ pub fn load_file_config(home: &Path) -> Result<FileConfig> {
     Ok(toml::from_str(&raw)?)
 }
 
+/// Save `<FEILIAN_HOME>/config.toml` atomically with `0600` permissions on Unix.
+pub fn save_file_config(home: &Path, cfg: &FileConfig) -> Result<()> {
+    std::fs::create_dir_all(home)?;
+    let encoded =
+        toml::to_string_pretty(cfg).map_err(|error| ConfigError::TomlWrite(error.to_string()))?;
+    let path = home.join("config.toml");
+    std::fs::write(&path, encoded)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
 /// Persist a new allow or deny command prefix rule into `<FEILIAN_HOME>/config.toml`.
 pub fn add_approval_rule(home: &Path, rule: &str, allow: bool) -> Result<()> {
-    std::fs::create_dir_all(home)?;
     let mut cfg = load_file_config(home)?;
     let list = if allow {
         &mut cfg.approval.allow
@@ -458,10 +486,7 @@ pub fn add_approval_rule(home: &Path, rule: &str, allow: bool) -> Result<()> {
     if !list.iter().any(|existing| existing == rule) {
         list.push(rule.to_owned());
     }
-    let encoded =
-        toml::to_string_pretty(&cfg).map_err(|error| ConfigError::TomlWrite(error.to_string()))?;
-    std::fs::write(home.join("config.toml"), encoded)?;
-    Ok(())
+    save_file_config(home, &cfg)
 }
 
 /// Resolve layered configuration without mutating process env.

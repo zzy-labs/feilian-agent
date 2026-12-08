@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/types.ts","./src/wsclient.ts","./src/components/header.tsx","./src/components/markdown.tsx","./src/pages/chatpage.tsx","./src/pages/memorypage.tsx","./src/pages/settingspage.tsx","./src/pages/skillspage.tsx","./src/pages/taskspage.tsx"],"version":"5.9.3"}

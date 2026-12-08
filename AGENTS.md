@@ -55,8 +55,8 @@ crates/
   feilian-tools      tool registry and built-in tools
   feilian-core       turn state machine, context assembly, compaction, hooks
   feilian-gateway    daemon: session authority, RPC server, scheduler, subagents
-  feilian-im         IM adapters (planned M4–M5)
-  feilian-web        loopback Axum host + Cloudflare Access JWT/CSRF + embedded SPA (planned M6)
+  feilian-im         IM adapters (Feishu, Telegram)
+  feilian-web        loopback Axum host + Cloudflare Access JWT/CSRF + embedded SPA
   feilian-tui        ratatui client
   feilian-cli        the `feilian` binary
 ```

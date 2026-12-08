@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#09090b" media="(prefers-color-scheme: dark)" />
+    <title>Feilian — Personal Agent</title>
+    <script>
+      (function () {
+        try {
+          var m = localStorage.getItem("feilian-theme");
+          if (m === "light" || m === "dark") {
+            document.documentElement.setAttribute("data-theme", m);
+          }
+        } catch (_) {}
+      })();
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400..600;1,6..72,400..500&family=Noto+Sans+SC:wght@400;500;600&family=Noto+Serif+SC:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+    />
+    <script type="module" crossorigin src="/assets/index-CVucUXY_.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-DdG9-CAj.css">
+  </head>
+  <body class="app-page">
+    <div id="root"></div>
+  </body>
+</html>

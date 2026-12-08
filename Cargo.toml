@@ -17,6 +17,7 @@ members = [
     "crates/feilian-skills",
     "crates/feilian-memory",
     "crates/feilian-im",
+    "crates/feilian-web",
     "crates/feilian-tui",
     "crates/feilian-cli",
 ]
@@ -54,6 +55,7 @@ feilian-memory = { version = "0.0.0", path = "crates/feilian-memory" }
 feilian-gateway = { version = "0.0.0", path = "crates/feilian-gateway" }
 feilian-client = { version = "0.0.0", path = "crates/feilian-client" }
 feilian-im = { version = "0.0.0", path = "crates/feilian-im" }
+feilian-web = { version = "0.0.0", path = "crates/feilian-web" }
 feilian-tui = { version = "0.0.0", path = "crates/feilian-tui" }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 
@@ -80,6 +82,9 @@ hickory-proto = "=0.26.3"
 rustix = { version = "1", features = ["fs", "process", "thread"] }
 rand = "0.9"
 base64 = "0.22"
+axum = { version = "0.8", features = ["ws"] }
+include_dir = "0.7"
+ring = "0.17"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std", "ansi"] }
 

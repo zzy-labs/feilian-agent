@@ -43,6 +43,7 @@ LAYERS = {
     "feilian-gateway": 3,
     "feilian-im": 3,
     # Front ends.
+    "feilian-web": 4,
     "feilian-tui": 4,
     "feilian-cli": 4,
 }

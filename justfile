@@ -44,7 +44,7 @@ check-linux:
 # `#[cfg(target_os = "linux")]` is invisible to the local macOS build, so lint
 # and test failures in it can only be found here. Run before pushing.
 verify-linux:
-    rsync -az --delete --exclude 'target/' --exclude '.git/' --exclude 'internal/' -e ssh ./ linux-box:~/code/feilian-agent/
+    rsync -az --delete --exclude 'target/' --exclude '.git/' --exclude 'internal/' --exclude 'web/node_modules/' -e ssh ./ linux-box:~/code/feilian-agent/
     ssh linux-box 'cd ~/code/feilian-agent && export PATH="$HOME/.cargo/bin:$PATH" && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace -j 2'
 
 # Tests (nextest preferred)
@@ -69,6 +69,14 @@ ci: fmt-check clippy repo-checks test
 # Debug build
 build:
     cargo build --workspace
+
+# Build the embedded Vite React SPA under web/dist/
+web-build:
+    pnpm --dir web install --frozen-lockfile && pnpm --dir web build
+
+# Run the Vite dev server (proxies /api to loopback daemon)
+web-dev:
+    pnpm --dir web dev
 
 # Release build
 build-release:

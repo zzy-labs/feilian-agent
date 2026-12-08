@@ -17,6 +17,9 @@
 .idea/
 .vscode/
 
+# Web frontend node dependencies (built output under web/dist/ is embedded by feilian-web)
+/web/node_modules/
+
 # Internal, non-public material (business notes, credentials, drafts).
 # Never committed. If a file here later needs to be shared, move it out and
 # commit it explicitly — do not add negation rules for this directory.

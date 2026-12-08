@@ -6,6 +6,7 @@
 
 mod im;
 mod logging;
+mod web;
 
 use std::error::Error;
 use std::io::IsTerminal;
@@ -87,6 +88,7 @@ fn main() -> ExitCode {
         Some("doctor") => runtime.block_on(doctor()),
         Some("logs") => runtime.block_on(logging::run_logs_cmd(&args[2..])),
         Some("im") => runtime.block_on(im::run_im_cmd(&args[2..])),
+        Some("web") => runtime.block_on(web::run_web_cmd(&args[2..])),
         Some("config") => config_cmd(&args[2..]),
         Some("--version" | "-V" | "version") => {
             print_version();
@@ -130,7 +132,7 @@ fn print_version() {
 
 fn print_usage() {
     eprintln!(
-        "usage: feilian [tui|serve|run <prompt>|sessions|im <cmd>|logs|prompt [anthropic]|doctor|config|version]"
+        "usage: feilian [tui|serve|run <prompt>|sessions|im <cmd>|web <cmd>|logs|prompt [anthropic]|doctor|config|version]"
     );
 }
 
@@ -235,6 +237,15 @@ async fn serve() -> Result<(), Box<dyn Error>> {
 
     let cwd = std::env::current_dir()?;
     let im_enabled = feilian_im::any_enabled(&home);
+    let web_resolved = feilian_config::resolve_web(&home)?;
+    let web_cfg = if web_resolved.enabled {
+        Some(feilian_web::WebServerConfig::from_resolved(
+            &web_resolved,
+            socket.clone(),
+        )?)
+    } else {
+        None
+    };
     let (allow, deny) = feilian_config::sandbox_egress(&home);
     let egress = feilian_gateway::Gateway::start_egress(&home, allow, deny).await?;
     let gateway =
@@ -249,7 +260,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         async move { gw.serve_with_ready(&sock, Some(ready_tx), rx).await }
     });
 
-    if im_enabled {
+    if im_enabled || web_cfg.is_some() {
         let _ = ready_rx.await;
     }
 
@@ -264,8 +275,21 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         })
     });
 
+    let web_task = web_cfg.map(|cfg| {
+        println!("feilian web listening on http://{}", cfg.listen_addr);
+        let rx = shutdown_rx.clone();
+        tokio::spawn(async move {
+            if let Err(err) = feilian_web::serve(cfg, rx).await {
+                tracing::error!(error = %err, "web UI server exited");
+            }
+        })
+    });
+
     wait_for_daemon_stop(&shutdown_tx, gw_task).await?;
     if let Some(task) = im_task {
+        let _ = task.await;
+    }
+    if let Some(task) = web_task {
         let _ = task.await;
     }
     clear_daemon_alive(&home);
@@ -434,6 +458,7 @@ async fn doctor() -> Result<(), Box<dyn Error>> {
         );
     }
     im::print_doctor_im(&home);
+    web::print_doctor_web(&home);
     Ok(())
 }
 

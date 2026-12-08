@@ -1,9 +1,9 @@
 # Web Surface
 
-The web app is the product's primary surface: chat plus everything that cannot be done from a chat
-window — providers and keys, approval mode, skills, memory curation history, scheduled tasks.
+> Status: **M6 ✅ Implemented** (Vite + React + TypeScript SPA embedded into `feilian-web`, hosted on loopback behind Pingclair + Cloudflare Access JWT verification + CSRF).
 
-This document is a design, not an implementation record. Nothing here is built yet.
+The web app is the product's primary surface: chat plus everything that cannot be done from a chat
+window — providers and keys, approval mode, skills, memory, and scheduled-task readiness.
 
 ## Constraints that shape it
 
@@ -114,24 +114,21 @@ the provider client is rebuilt per turn.
 ## Asset pipeline
 
 ```
-web/            pnpm workspace (Vite + framework)
+web/            pnpm workspace (Vite + React + TypeScript)
 web/dist/       build output, embedded by feilian-web via include_dir
 ```
 
-- `just web-build` runs `pnpm --dir web build`; CI runs it before `cargo build`.
-- Development: `pnpm --dir web dev` proxies `/api` to a locally running daemon, so the edit loop does
-  not require rebuilding the Rust side.
-- The daemon fails to start if the embedded assets are missing, rather than serving a blank page.
+- `just web-build` runs `pnpm --dir web install --frozen-lockfile && pnpm --dir web build`; `web/dist/` is checked in so `cargo build` / Rust CI works without requiring Node on headless runners.
+- Development: `just web-dev` proxies `/api` to `http://127.0.0.1:8080`, so the edit loop does
+  not require rebuilding the Rust side (`FEILIAN_WEB_INSECURE=1 feilian serve` or `feilian web serve`).
+- CLI management: `feilian web setup`, `feilian web status`, `feilian web pingclair`, `feilian web serve`.
+- The daemon fails to start if `web/dist/index.html` is missing, rather than serving a blank page.
 
-## Open decisions
+## Implementation notes & remaining items
 
-1. **SPA framework.** Vue is the pragmatic choice for a Chinese-audience product with a settings-heavy
-   UI; Svelte compiles smaller and has less ceremony. React is the default hire-for choice. Choose
-   before writing the first component, because it is expensive to revisit.
-2. **Whether the web app also embeds a file browser / diff viewer** for edits the agent makes. Useful,
-   but it is a second product; defer until the agent actually edits files from the web.
-3. **Mobile layout.** The web app will be opened on phones even though Feishu exists; decide whether
-   that is a supported layout or a "use Feishu" case.
+1. **SPA framework (resolved).** Implemented with **Vite + React + TypeScript** using the visual palette and soft rounded button hierarchy adapted from ToneCraft (`web/src/styles/theme.css`).
+2. **Diff viewer / curation history.** Memory curation history (before/after + restore) lands in M8; file browser / diff viewer remains deferred until needed.
+3. **Responsive layout.** Implemented across both desktop and narrow mobile viewports alongside Feishu and Telegram IM channels.
 
 ## Not in scope
 

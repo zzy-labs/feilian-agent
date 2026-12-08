@@ -1,0 +1,156 @@
+export type RouteTab = "chat" | "settings" | "skills" | "memory" | "tasks";
+
+export type ThemeMode = "system" | "light" | "dark";
+
+export interface BootstrapInfo {
+  email: string;
+  insecure: boolean;
+  protocol_version: number;
+  csrf_token: string;
+}
+
+export interface SessionInfo {
+  id: string;
+  title: string;
+  cwd: string;
+  updated_at: number;
+}
+
+export interface StoredMessage {
+  seq: number;
+  role: string;
+  content: string;
+}
+
+export interface StoredEvent {
+  seq: number;
+  payload: ServerEvent;
+}
+
+export interface WebSettingsView {
+  profile_name: string;
+  provider: string;
+  wire: string;
+  base_url: string;
+  model: string;
+  api_key_env: string;
+  api_key_present: boolean;
+  api_key_last4?: string | null;
+  approval_mode: string;
+  review_enabled: boolean;
+  review_model: string;
+  compact_trigger_messages: number;
+  compact_trigger_percent: number;
+  max_steps: number;
+  persona?: string | null;
+}
+
+export interface WebSettingsUpdate {
+  provider?: string;
+  base_url?: string;
+  model?: string;
+  api_key?: string;
+  approval_mode?: string;
+  review_enabled?: boolean;
+  review_model?: string;
+  compact_trigger_messages?: number;
+  compact_trigger_percent?: number;
+  max_steps?: number;
+  persona?: string;
+}
+
+export interface SkillSummary {
+  name: string;
+  description: string;
+  enabled: boolean;
+  updated_at: number;
+}
+
+export interface SkillDetail {
+  name: string;
+  description: string;
+  enabled: boolean;
+  frontmatter: string;
+  body: string;
+  supporting_files: string[];
+  updated_at: number;
+}
+
+export interface MemoryEntryInfo {
+  scope: "user" | "memory" | string;
+  key: string;
+  content: string;
+}
+
+export interface MemorySnapshot {
+  entries: MemoryEntryInfo[];
+  memory_used_chars: number;
+  memory_limit_chars: number;
+  user_used_chars: number;
+  user_limit_chars: number;
+  curation_supported: boolean;
+  curation_note: string;
+}
+
+export type ServerEvent =
+  | { event: "turn_started"; session_id: string }
+  | { event: "text_delta"; text: string }
+  | { event: "tool_started"; name: string }
+  | { event: "tool_finished"; name: string; is_error: boolean }
+  | {
+      event: "turn_completed";
+      text: string;
+      steps: number;
+      tools_run: number;
+      input_tokens?: number;
+      output_tokens?: number;
+      cache_read_tokens?: number;
+    }
+  | { event: "turn_failed"; message: string }
+  | { event: "turn_cancelled" }
+  | { event: "suspected_injection"; tool: string; patterns: number }
+  | { event: "approval_requested"; id: number; tool: string; preview: string }
+  | { event: "turn_steered"; session_id: string; prompt: string }
+  | { event: "turn_redirected"; session_id: string; prompt: string }
+  | {
+      event: "session_compacted";
+      session_id: string;
+      before_messages: number;
+      after_messages: number;
+    }
+  | {
+      event: "subagent_spawned";
+      session_id: string;
+      child_session_id: string;
+      agent_type: string;
+      description: string;
+    }
+  | {
+      event: "subagent_finished";
+      session_id: string;
+      child_session_id: string;
+      summary: string;
+      is_error: boolean;
+    }
+  | { event: string; [key: string]: unknown };
+
+export type ProtocolResponse =
+  | { type: "initialized"; protocol_version: number }
+  | { type: "session"; session: SessionInfo }
+  | { type: "sessions"; sessions: SessionInfo[] }
+  | { type: "turn_completed"; outcome: { text: string; steps: number; tools_run: number } }
+  | { type: "events"; events: StoredEvent[] }
+  | { type: "interrupted" }
+  | { type: "approval_recorded" }
+  | { type: "messages"; messages: StoredMessage[] }
+  | { type: "subscribed"; session_id: string; last_seq: number }
+  | { type: "steered" }
+  | { type: "redirected" }
+  | { type: "compacted"; before_messages: number; after_messages: number }
+  | { type: "mode_updated"; mode: string }
+  | { type: "settings"; settings: WebSettingsView }
+  | { type: "skills"; skills: SkillSummary[] }
+  | { type: "skill"; skill: SkillDetail }
+  | { type: "skill_updated"; name: string; enabled: boolean }
+  | { type: "memory"; snapshot: MemorySnapshot }
+  | { type: "error"; message: string };

@@ -123,6 +123,36 @@ pub enum Request {
         account_id: String,
         cursor: String,
     },
+    /// Read effective non-secret settings (API keys are masked to last 4 chars).
+    SettingsGet,
+    /// Update persisted settings (and optional write-only API key) via the daemon.
+    SettingsUpdate {
+        update: WebSettingsUpdate,
+    },
+    /// List indexed skills (enabled and disabled).
+    SkillsList,
+    /// Fetch full body and supporting files of one skill.
+    SkillGet {
+        name: String,
+    },
+    /// Enable or disable an indexed skill.
+    SkillSetEnabled {
+        name: String,
+        enabled: bool,
+    },
+    /// List bounded persistent memory entries across `user` and `memory` scopes.
+    MemoryList,
+    /// Write or update one memory entry (subject to threat scan and budgets).
+    MemorySet {
+        scope: String,
+        key: String,
+        content: String,
+    },
+    /// Remove one memory entry and resync exported mirrors.
+    MemoryRemove {
+        scope: String,
+        key: String,
+    },
 }
 
 /// The answer to a [`Request`].
@@ -173,9 +203,118 @@ pub enum Response {
     ImCursor {
         cursor: Option<String>,
     },
+    Settings {
+        settings: WebSettingsView,
+    },
+    Skills {
+        skills: Vec<SkillSummary>,
+    },
+    Skill {
+        skill: SkillDetail,
+    },
+    SkillUpdated {
+        name: String,
+        enabled: bool,
+    },
+    Memory {
+        snapshot: MemorySnapshot,
+    },
     Error {
         message: String,
     },
+}
+
+/// Non-secret runtime settings view returned to Web / CLI management clients.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebSettingsView {
+    pub profile_name: String,
+    pub provider: String,
+    pub wire: String,
+    pub base_url: String,
+    pub model: String,
+    pub api_key_env: String,
+    pub api_key_present: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_last4: Option<String>,
+    pub approval_mode: String,
+    pub review_enabled: bool,
+    pub review_model: String,
+    pub compact_trigger_messages: usize,
+    pub compact_trigger_percent: u8,
+    pub max_steps: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona: Option<String>,
+}
+
+/// Settings patch submitted from the Web Settings page (write-only API key).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebSettingsUpdate {
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub approval_mode: Option<String>,
+    #[serde(default)]
+    pub review_enabled: Option<bool>,
+    #[serde(default)]
+    pub review_model: Option<String>,
+    #[serde(default)]
+    pub compact_trigger_messages: Option<usize>,
+    #[serde(default)]
+    pub compact_trigger_percent: Option<u8>,
+    #[serde(default)]
+    pub max_steps: Option<usize>,
+    #[serde(default)]
+    pub persona: Option<String>,
+}
+
+/// Indexed skill row returned by `SkillsList`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillSummary {
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+    pub updated_at: i64,
+}
+
+/// Full skill definition returned by `SkillGet`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillDetail {
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+    pub frontmatter: String,
+    pub body: String,
+    #[serde(default)]
+    pub supporting_files: Vec<String>,
+    pub updated_at: i64,
+}
+
+/// Persistent memory row (`user` or `memory` scope).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryEntryInfo {
+    pub scope: String,
+    pub key: String,
+    pub content: String,
+}
+
+/// Bounded memory state and usage budgets returned by `MemoryList`/`MemorySet`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemorySnapshot {
+    pub entries: Vec<MemoryEntryInfo>,
+    pub memory_used_chars: usize,
+    pub memory_limit_chars: usize,
+    pub user_used_chars: usize,
+    pub user_limit_chars: usize,
+    #[serde(default)]
+    pub curation_supported: bool,
+    #[serde(default)]
+    pub curation_note: String,
 }
 
 /// Active binding between an IM conversation/thread and a daemon session.
@@ -350,5 +489,19 @@ mod tests {
         let enc_sub = serde_json::to_string(&sub).expect("encode");
         let dec_sub: ServerEvent = serde_json::from_str(&enc_sub).expect("decode");
         assert_eq!(dec_sub, sub);
+    }
+
+    #[test]
+    fn management_requests_round_trip() {
+        let req = Request::SettingsUpdate {
+            update: WebSettingsUpdate {
+                model: Some("deepseek-reasoner".to_owned()),
+                api_key: Some("sk-secret".to_owned()),
+                ..WebSettingsUpdate::default()
+            },
+        };
+        let raw = serde_json::to_string(&req).expect("serialize");
+        assert!(raw.contains("\"method\":\"settings_update\""));
+        assert_eq!(serde_json::from_str::<Request>(&raw).expect("de"), req);
     }
 }

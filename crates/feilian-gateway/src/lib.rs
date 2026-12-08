@@ -24,6 +24,7 @@ use tokio::sync::mpsc;
 
 mod approver;
 mod im_rpc;
+mod manage_rpc;
 mod reviewer;
 mod session_rpc;
 mod subagent;
@@ -138,7 +139,7 @@ struct BroadcastHub {
 
 pub struct Gateway {
     pub(crate) store: Arc<Store>,
-    pub(crate) model: ModelConfig,
+    pub(crate) model: std::sync::RwLock<ModelConfig>,
     pub(crate) workspace: PathBuf,
     next_conn_id: AtomicU64,
     hub: std::sync::Mutex<BroadcastHub>,
@@ -146,7 +147,7 @@ pub struct Gateway {
     running: std::sync::Mutex<HashMap<String, Arc<TurnControl>>>,
     pub(crate) approvals: Arc<ApprovalRegistry>,
     /// `None` disables automated review and sends every ambiguous call to a human.
-    pub(crate) judge: Option<Arc<dyn Judge>>,
+    pub(crate) judge: std::sync::RwLock<Option<Arc<dyn Judge>>>,
     /// Approval mode per session, decided when the session is created.
     pub(crate) session_modes: std::sync::Mutex<HashMap<String, ApprovalMode>>,
     /// Sessions whose client can answer an approval prompt.
@@ -163,6 +164,19 @@ pub struct Gateway {
 }
 
 impl Gateway {
+    pub fn current_model(&self) -> ModelConfig {
+        self.model
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn current_judge(&self) -> Option<Arc<dyn Judge>> {
+        self.judge
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
     /// Start the enforcing egress proxy if the configuration asks for one.
     ///
     /// Returns what the sandbox needs to reach it: a loopback HTTP proxy port on
@@ -198,13 +212,13 @@ impl Gateway {
         Self {
             egress: None,
             store,
-            model,
+            model: std::sync::RwLock::new(model),
             workspace: workspace.into(),
             next_conn_id: AtomicU64::new(1),
             hub: std::sync::Mutex::new(BroadcastHub::default()),
             running: std::sync::Mutex::new(HashMap::new()),
             approvals: Arc::new(ApprovalRegistry::default()),
-            judge,
+            judge: std::sync::RwLock::new(judge),
             session_modes: std::sync::Mutex::new(HashMap::new()),
             interactive_sessions: std::sync::Mutex::new(std::collections::HashSet::new()),
             session_reads: std::sync::Mutex::new(HashMap::new()),
@@ -353,6 +367,14 @@ impl Gateway {
             | Request::ImEventClaim { .. }
             | Request::ImCursorGet { .. }
             | Request::ImCursorSet { .. } => self.dispatch_im_rpc(request, writer),
+            Request::SettingsGet
+            | Request::SettingsUpdate { .. }
+            | Request::SkillsList
+            | Request::SkillGet { .. }
+            | Request::SkillSetEnabled { .. }
+            | Request::MemoryList
+            | Request::MemorySet { .. }
+            | Request::MemoryRemove { .. } => self.dispatch_manage_rpc(request, writer),
             Request::SessionCompact { session_id } => {
                 self.compact_session(conn_id, &session_id, writer).await
             }

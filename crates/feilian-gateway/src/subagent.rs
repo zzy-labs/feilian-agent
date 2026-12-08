@@ -59,14 +59,15 @@ impl GatewaySubagentRunner {
             ));
         }
 
+        let model = self.gateway.current_model();
         let child = self
             .gateway
             .store
             .create_session(NewSession {
                 title: format!("[{}] {}", request.agent_type, request.description),
                 cwd: self.parent_workspace.display().to_string(),
-                provider: Some(self.gateway.model.provider.clone()),
-                model: Some(self.gateway.model.model.clone()),
+                provider: Some(model.provider),
+                model: Some(model.model),
                 parent_id: Some(self.parent_session_id.clone()),
             })
             .map_err(|e| e.to_string())?;
@@ -114,7 +115,8 @@ impl GatewaySubagentRunner {
         agent_type: &str,
         prompt: &str,
     ) -> std::result::Result<String, String> {
-        let variant = Variant::for_provider(&self.gateway.model.provider);
+        let model = self.gateway.current_model();
+        let variant = Variant::for_provider(&model.provider);
         let role_prompt =
             feilian_prompts::subagent_system(agent_type, variant).map_err(|e| e.to_string())?;
         let env_prompt = feilian_prompts::environment(
@@ -129,7 +131,7 @@ impl GatewaySubagentRunner {
                     })
                     .unwrap_or_else(|| "sh".to_owned()),
                 workspace: self.parent_workspace.display().to_string(),
-                model: self.gateway.model.model.clone(),
+                model: model.model.clone(),
                 // A subagent inherits nothing about tone: its prompt is role-first,
                 // and a persona written for a chat surface would fight the subtask.
                 persona: None,
@@ -166,31 +168,24 @@ impl GatewaySubagentRunner {
             }) as Arc<dyn SubagentRunner>
         });
 
-        let approver = self.child_approver(agent_type);
-        let max_steps = self.gateway.model.max_steps.clamp(1, 25);
+        let approver = self.child_approver(agent_type, &model);
+        let max_steps = model.max_steps.clamp(1, 25);
 
         let mut agent = Agent::new(
-            feilian_provider::ModelClient::new(
-                self.gateway.model.wire,
-                &self.gateway.model.base_url,
-                &self.gateway.model.api_key,
-            ),
+            feilian_provider::ModelClient::new(model.wire, &model.base_url, &model.api_key),
             registry,
             Arc::clone(&self.gateway.store),
             &self.parent_workspace,
-            self.gateway.model.model.clone(),
+            model.model.clone(),
         )
         .with_max_steps(max_steps)
         .with_system_blocks(system_blocks)
         .with_prompt_cache_key(child_id)
-        .with_web_search(
-            self.gateway.model.search_endpoint.clone(),
-            self.gateway.model.search_api_key.clone(),
-        )
+        .with_web_search(model.search_endpoint.clone(), model.search_api_key.clone())
         .with_approver(approver)
         .with_subagent(depth, child_runner);
 
-        if let Some(home) = &self.gateway.model.home {
+        if let Some(home) = &model.home {
             agent = agent.with_homes(home.clone(), home.join("skills"));
         }
 
@@ -221,11 +216,8 @@ impl GatewaySubagentRunner {
             })
     }
 
-    fn child_approver(&self, agent_type: &str) -> Arc<dyn Approver> {
-        let policy = Policy::with_rules(
-            self.gateway.model.allow_rules.clone(),
-            self.gateway.model.deny_rules.clone(),
-        );
+    fn child_approver(&self, agent_type: &str, model: &crate::ModelConfig) -> Arc<dyn Approver> {
+        let policy = Policy::with_rules(model.allow_rules.clone(), model.deny_rules.clone());
         if matches!(agent_type, "Explore" | "Plan") {
             return Arc::new(ReadOnlySubagentApprover {
                 sandboxed: feilian_exec::sandbox_available(),
@@ -241,7 +233,7 @@ impl GatewaySubagentRunner {
             mode: ApprovalMode::DontAsk,
             sandboxed: feilian_exec::sandbox_available(),
             interactive: false,
-            timeout: std::time::Duration::from_secs(self.gateway.model.approval_timeout_secs),
+            timeout: std::time::Duration::from_secs(model.approval_timeout_secs),
         })
     }
 
@@ -256,7 +248,7 @@ impl GatewaySubagentRunner {
             .collect();
         let section = feilian_prompts::skills_with_budget(
             &index,
-            Some(self.gateway.model.context_window),
+            Some(self.gateway.current_model().context_window),
             variant,
         )
         .ok()?;
