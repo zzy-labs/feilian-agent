@@ -274,6 +274,13 @@ export function ChatPage({
   }, [items, busy]);
 
   function handleServerEvent(ev: ServerEvent) {
+    // A turn outlives the view that started it: switching conversations keeps the
+    // previous stream arriving on the same socket. Every turn-scoped event names its
+    // session now, so anything that is not the current conversation is dropped here
+    // instead of being rendered into the wrong transcript.
+    const owner = (ev as { session_id?: string }).session_id;
+    if (owner && owner !== activeIdRef.current) return;
+
     const curT = tRef.current;
     switch (ev.event) {
       case "turn_started": {

@@ -197,6 +197,7 @@ async fn gateway_broadcasts_events_to_multiple_subscribers_and_replays_from_seq(
     gateway.publish(
         &session.id,
         &ServerEvent::TextDelta {
+            session_id: None,
             text: "historical".to_owned(),
         },
         None,
@@ -232,6 +233,7 @@ async fn gateway_broadcasts_events_to_multiple_subscribers_and_replays_from_seq(
         assert_eq!(
             serde_json::from_str::<ServerEvent>(line.trim()).expect("hist"),
             ServerEvent::TextDelta {
+                session_id: None,
                 text: "historical".to_owned()
             }
         );
@@ -240,6 +242,7 @@ async fn gateway_broadcasts_events_to_multiple_subscribers_and_replays_from_seq(
     gateway.publish(
         &session.id,
         &ServerEvent::TextDelta {
+            session_id: None,
             text: "live-event".to_owned(),
         },
         None,
@@ -251,6 +254,7 @@ async fn gateway_broadcasts_events_to_multiple_subscribers_and_replays_from_seq(
         assert_eq!(
             serde_json::from_str::<ServerEvent>(line.trim()).expect("live"),
             ServerEvent::TextDelta {
+                session_id: None,
                 text: "live-event".to_owned()
             }
         );
@@ -696,6 +700,7 @@ async fn subscribe_at_tail_skips_history_and_reports_latest_seq() {
     gateway.publish(
         &session.id,
         &ServerEvent::TextDelta {
+            session_id: None,
             text: "first".to_owned(),
         },
         None,
@@ -703,6 +708,7 @@ async fn subscribe_at_tail_skips_history_and_reports_latest_seq() {
     gateway.publish(
         &session.id,
         &ServerEvent::ToolFinished {
+            session_id: None,
             name: "exec_command".to_owned(),
             is_error: false,
             call_id: Some("tc1".to_owned()),
@@ -735,6 +741,7 @@ async fn subscribe_at_tail_skips_history_and_reports_latest_seq() {
     gateway.publish(
         &session.id,
         &ServerEvent::TextDelta {
+            session_id: None,
             text: "after".to_owned(),
         },
         None,
@@ -744,6 +751,7 @@ async fn subscribe_at_tail_skips_history_and_reports_latest_seq() {
     assert_eq!(
         serde_json::from_str::<ServerEvent>(line.trim()).expect("live"),
         ServerEvent::TextDelta {
+            session_id: None,
             text: "after".to_owned()
         }
     );
@@ -751,4 +759,37 @@ async fn subscribe_at_tail_skips_history_and_reports_latest_seq() {
     drop(w);
     let _ = server.await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn turn_events_name_their_session() {
+    // A turn outlives the view that started it, so every event a client may receive
+    // has to say which conversation it belongs to. Without this a client that switches
+    // conversations renders the previous turn's text into the new transcript — the bug
+    // this test exists to keep fixed.
+    let events = [
+        feilian_protocol::ServerEvent::TextDelta {
+            text: "hi".to_owned(),
+            session_id: Some("s1".to_owned()),
+        },
+        feilian_protocol::ServerEvent::ToolStarted {
+            session_id: Some("s1".to_owned()),
+            name: "exec_command".to_owned(),
+            call_id: None,
+            arguments: None,
+        },
+        feilian_protocol::ServerEvent::TurnFailed {
+            session_id: Some("s1".to_owned()),
+            message: "boom".to_owned(),
+        },
+    ];
+
+    for event in events {
+        let encoded = serde_json::to_value(&event).expect("serialize");
+        assert_eq!(
+            encoded.get("session_id").and_then(|v| v.as_str()),
+            Some("s1"),
+            "event {encoded} must name its session"
+        );
+    }
 }

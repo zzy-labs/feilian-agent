@@ -519,6 +519,14 @@ pub enum ServerEvent {
     },
     TextDelta {
         text: String,
+        /// Which conversation this belongs to.
+        ///
+        /// Turn-scoped events outlive the view that started them: a client that
+        /// switches conversations still receives the tail of the previous turn. Without
+        /// a session id it has no way to tell that apart from its own output, so the
+        /// text lands in the wrong transcript.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
     },
     ToolStarted {
         name: String,
@@ -526,6 +534,14 @@ pub enum ServerEvent {
         call_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         arguments: Option<String>,
+        /// Which conversation this belongs to.
+        ///
+        /// Turn-scoped events outlive the view that started them: a client that
+        /// switches conversations still receives the tail of the previous turn. Without
+        /// a session id it has no way to tell that apart from its own output, so the
+        /// text lands in the wrong transcript.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
     },
     ToolFinished {
         name: String,
@@ -534,6 +550,14 @@ pub enum ServerEvent {
         call_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<String>,
+        /// Which conversation this belongs to.
+        ///
+        /// Turn-scoped events outlive the view that started them: a client that
+        /// switches conversations still receives the tail of the previous turn. Without
+        /// a session id it has no way to tell that apart from its own output, so the
+        /// text lands in the wrong transcript.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
     },
     TurnCompleted {
         text: String,
@@ -545,23 +569,58 @@ pub enum ServerEvent {
         output_tokens: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cache_read_tokens: Option<u32>,
+        /// Which conversation this belongs to.
+        ///
+        /// Turn-scoped events outlive the view that started them: a client that
+        /// switches conversations still receives the tail of the previous turn. Without
+        /// a session id it has no way to tell that apart from its own output, so the
+        /// text lands in the wrong transcript.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
     },
     TurnFailed {
         message: String,
+        /// Which conversation this belongs to.
+        ///
+        /// Turn-scoped events outlive the view that started them: a client that
+        /// switches conversations still receives the tail of the previous turn. Without
+        /// a session id it has no way to tell that apart from its own output, so the
+        /// text lands in the wrong transcript.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
     },
     /// The user stopped the turn before it finished.
-    TurnCancelled,
+    TurnCancelled {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+    },
     /// Untrusted content contained instruction-like text. Informational: the
     /// content still reached the model.
     SuspectedInjection {
         tool: String,
         patterns: usize,
+        /// Which conversation this belongs to.
+        ///
+        /// Turn-scoped events outlive the view that started them: a client that
+        /// switches conversations still receives the tail of the previous turn. Without
+        /// a session id it has no way to tell that apart from its own output, so the
+        /// text lands in the wrong transcript.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
     },
     /// A tool call needs a yes/no before it runs.
     ApprovalRequested {
         id: u64,
         tool: String,
         preview: String,
+        /// Which conversation this belongs to.
+        ///
+        /// Turn-scoped events outlive the view that started them: a client that
+        /// switches conversations still receives the tail of the previous turn. Without
+        /// a session id it has no way to tell that apart from its own output, so the
+        /// text lands in the wrong transcript.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
     },
     TurnSteered {
         session_id: String,
@@ -618,6 +677,7 @@ mod tests {
     #[test]
     fn events_round_trip() {
         let event = ServerEvent::ToolFinished {
+            session_id: None,
             name: "exec_command".to_owned(),
             is_error: true,
             call_id: Some("call_1".to_owned()),
@@ -634,6 +694,7 @@ mod tests {
         assert_eq!(
             legacy,
             ServerEvent::ToolStarted {
+                session_id: None,
                 name: "read_file".to_owned(),
                 call_id: None,
                 arguments: None,

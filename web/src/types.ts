@@ -172,9 +172,9 @@ export interface ToolCallEntry {
 
 export type ServerEvent =
   | { event: "turn_started"; session_id: string }
-  | { event: "text_delta"; text: string }
-  | { event: "tool_started"; name: string; call_id?: string; arguments?: string }
-  | { event: "tool_finished"; name: string; is_error: boolean; call_id?: string; output?: string }
+  | { event: "text_delta"; text: string; session_id?: string }
+  | { event: "tool_started"; name: string; call_id?: string; arguments?: string; session_id?: string }
+  | { event: "tool_finished"; name: string; is_error: boolean; call_id?: string; output?: string; session_id?: string }
   | {
       event: "turn_completed";
       text: string;
@@ -183,11 +183,12 @@ export type ServerEvent =
       input_tokens?: number;
       output_tokens?: number;
       cache_read_tokens?: number;
+      session_id?: string;
     }
-  | { event: "turn_failed"; message: string }
-  | { event: "turn_cancelled" }
-  | { event: "suspected_injection"; tool: string; patterns: number }
-  | { event: "approval_requested"; id: number; tool: string; preview: string }
+  | { event: "turn_failed"; message: string; session_id?: string }
+  | { event: "turn_cancelled"; session_id?: string }
+  | { event: "suspected_injection"; tool: string; patterns: number; session_id?: string }
+  | { event: "approval_requested"; id: number; tool: string; preview: string; session_id?: string }
   | { event: "turn_steered"; session_id: string; prompt: string }
   | { event: "turn_redirected"; session_id: string; prompt: string }
   | {

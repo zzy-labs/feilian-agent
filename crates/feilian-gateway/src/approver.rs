@@ -147,6 +147,7 @@ impl ClientApprover {
         write_json(
             &self.writer,
             &ServerEvent::ApprovalRequested {
+                session_id: None,
                 id,
                 tool: request.tool.to_owned(),
                 preview: preview_of(request.tool, request.arguments),

@@ -115,6 +115,7 @@ fn phase_four_events_update_status_tokens_and_phase() {
     apply_event(
         &mut state,
         ServerEvent::TurnCompleted {
+            session_id: None,
             text: "done".to_owned(),
             steps: 1,
             tools_run: 1,

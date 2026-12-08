@@ -641,19 +641,21 @@ fn handle_turn_done(state: &mut AppState, result: DoneMessage, client_slot: &mut
 fn apply_event(state: &mut AppState, event: ServerEvent) {
     match event {
         ServerEvent::TurnStarted { .. } => state.phase = Phase::Running,
-        ServerEvent::TextDelta { text } => state.push_delta(&text),
+        ServerEvent::TextDelta { text, .. } => state.push_delta(&text),
         ServerEvent::ToolStarted { name, .. } => state.push_status(format!("running {name}…")),
         ServerEvent::ToolFinished { name, is_error, .. } => {
             state.push_status(format!("{} {name}", if is_error { "✗" } else { "✓" }))
         }
-        ServerEvent::TurnFailed { message } => {
+        ServerEvent::TurnFailed { message, .. } => {
             state.push_error(message);
             state.phase = Phase::Idle;
         }
-        ServerEvent::SuspectedInjection { tool, patterns } => state.push_status(format!(
+        ServerEvent::SuspectedInjection { tool, patterns, .. } => state.push_status(format!(
             "warning: {tool} output matched {patterns} instruction-like pattern(s)"
         )),
-        ServerEvent::ApprovalRequested { id, tool, preview } => {
+        ServerEvent::ApprovalRequested {
+            id, tool, preview, ..
+        } => {
             state.request_approval(PendingApproval { id, tool, preview });
         }
         ServerEvent::TurnSteered { prompt, .. } => {
@@ -691,7 +693,7 @@ fn apply_event(state: &mut AppState, event: ServerEvent) {
             if is_error { "failed" } else { "done" },
             truncate_preview(&summary)
         )),
-        ServerEvent::TurnCancelled => {
+        ServerEvent::TurnCancelled { .. } => {
             state.finish_streaming();
             state.push_status("cancelled");
             state.phase = Phase::Idle;

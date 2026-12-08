@@ -292,7 +292,13 @@ impl Gateway {
         match outcome {
             None | Some(Err(TurnError::Cancelled)) => {
                 tracing::info!(session_id = %session_id, "turn cancelled");
-                self.publish(session_id, &ServerEvent::TurnCancelled, origin);
+                self.publish(
+                    session_id,
+                    &ServerEvent::TurnCancelled {
+                        session_id: Some(session_id.to_owned()),
+                    },
+                    origin,
+                );
                 write_json(writer, &Response::Interrupted);
             }
             Some(Ok(outcome)) => {
@@ -310,6 +316,7 @@ impl Gateway {
                     tokens.insert(session_id.to_owned(), outcome.input_tokens);
                 }
                 let completed = ServerEvent::TurnCompleted {
+                    session_id: Some(session_id.to_owned()),
                     text: outcome.text.clone(),
                     steps: outcome.steps,
                     tools_run: outcome.tools_run,
@@ -335,6 +342,7 @@ impl Gateway {
             Some(Err(error)) => {
                 tracing::warn!(session_id = %session_id, error = %error, "turn failed");
                 let failed = ServerEvent::TurnFailed {
+                    session_id: Some(session_id.to_owned()),
                     message: error.to_string(),
                 };
                 self.publish(session_id, &failed, origin);
@@ -392,12 +400,14 @@ fn map_turn_event(session_id: &str, event: TurnEvent<'_>) -> ServerEvent {
     match event {
         TurnEvent::TextDelta(text) => ServerEvent::TextDelta {
             text: text.to_owned(),
+            session_id: Some(session_id.to_owned()),
         },
         TurnEvent::ToolStarted {
             call_id,
             name,
             arguments,
         } => ServerEvent::ToolStarted {
+            session_id: Some(session_id.to_owned()),
             name: name.to_owned(),
             call_id: (!call_id.is_empty()).then(|| call_id.to_owned()),
             arguments: Some(arguments.to_owned()),
@@ -408,12 +418,14 @@ fn map_turn_event(session_id: &str, event: TurnEvent<'_>) -> ServerEvent {
             is_error,
             output,
         } => ServerEvent::ToolFinished {
+            session_id: Some(session_id.to_owned()),
             name: name.to_owned(),
             is_error,
             call_id: (!call_id.is_empty()).then(|| call_id.to_owned()),
             output: Some(output.to_owned()),
         },
         TurnEvent::SuspectedInjection { tool, patterns } => ServerEvent::SuspectedInjection {
+            session_id: Some(session_id.to_owned()),
             tool: tool.to_owned(),
             patterns,
         },

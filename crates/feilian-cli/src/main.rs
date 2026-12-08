@@ -345,7 +345,7 @@ async fn run_once(prompt: &str) -> Result<(), Box<dyn Error>> {
     let printing = tokio::spawn(async move {
         while let Some(event) = rx.recv().await {
             match event {
-                ServerEvent::TextDelta { text } => {
+                ServerEvent::TextDelta { text, .. } => {
                     print!("{text}");
                     let _ = std::io::Write::flush(&mut std::io::stdout());
                 }

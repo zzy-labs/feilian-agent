@@ -397,7 +397,7 @@ async fn web_e2e_access_jwt_csrf_tui_session_join_and_mutations() {
         let txt = frame.to_text().expect("txt");
         let val: Value = serde_json::from_str(txt).expect("json");
         if val.get("event").is_some() {
-            if let Ok(ServerEvent::TextDelta { text }) = serde_json::from_value(val)
+            if let Ok(ServerEvent::TextDelta { text, .. }) = serde_json::from_value(val)
                 && text.contains("Browser joined")
             {
                 saw_delta = true;

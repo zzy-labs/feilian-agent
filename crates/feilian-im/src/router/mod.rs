@@ -583,7 +583,7 @@ impl RouterInner {
         approval_tasks: &mut JoinSet<()>,
     ) {
         match event {
-            ServerEvent::TextDelta { text } => {
+            ServerEvent::TextDelta { text, .. } => {
                 acc_text.push_str(&text);
                 stream.on_text_delta(&text).await;
             }
@@ -600,7 +600,9 @@ impl RouterInner {
                 };
                 stream.on_tool_event(&name, status).await;
             }
-            ServerEvent::ApprovalRequested { id, tool, preview } => {
+            ServerEvent::ApprovalRequested {
+                id, tool, preview, ..
+            } => {
                 let card = adapter
                     .send_approval_prompt(anchor, id, session_id, &tool, &preview, timeout_secs)
                     .await
@@ -639,7 +641,7 @@ impl RouterInner {
                     });
                 }
             }
-            ServerEvent::TurnFailed { message } => {
+            ServerEvent::TurnFailed { message, .. } => {
                 *saw_turn_failed = true;
                 if !acc_text.contains(&message) {
                     if !acc_text.is_empty() {
