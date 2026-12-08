@@ -134,7 +134,7 @@ approval into a persisted rule.
 - **Good news**: V8 (`rusty_v8`) is only pulled in by `codex-code-mode-runtime` ←
   `codex-code-mode-host`, which nothing in the workspace depends on, so the default build graph
   excludes V8.
-- 3GB x86_64 box (our `linux-box`): buildable but needs tuning — `-j1`/`-j2` + `lld`/`mold`;
+- 3GB x86_64 box (our Linux test machine): buildable but needs tuning — `-j1`/`-j2` + `lld`/`mold`;
   `aws-lc-sys` is the most likely OOM point; first full build ~25–50 min, peak RSS ~2.2–3.0 GB,
   disk ≥8 GB.
 

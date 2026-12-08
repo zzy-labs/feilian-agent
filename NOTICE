@@ -1,0 +1,37 @@
+Feilian Agent
+Copyright 2026 the Feilian Agent authors
+
+This product includes software developed at OpenAI
+(https://github.com/openai/codex), licensed under the Apache License 2.0.
+
+The following files are copies or ports of code from that project. Each carries a
+header naming the original file; this list exists because the Apache License requires
+attribution to travel with distribution.
+
+  crates/feilian-exec/src/seatbelt_base.sbpl
+      from codex-rs/sandboxing/src/seatbelt_base_policy.sbpl
+
+  crates/feilian-exec/src/seatbelt_network.sbpl
+      from codex-rs/sandboxing/src/seatbelt_network_policy.sbpl
+
+  crates/feilian-network/src/socks5.rs
+      from codex-rs/network-proxy/src/socks5.rs
+
+  crates/feilian-network/src/destination.rs
+      from codex-rs/network-proxy/src/connect_policy.rs and policy.rs
+
+  crates/feilian-netstack/src/stack.rs
+  crates/feilian-netstack/src/relay.rs
+  crates/feilian-netstack/src/dns.rs
+  crates/feilian-netstack/src/names.rs
+  crates/feilian-netstack/src/namespace.rs
+      from codex-rs/linux-sandbox/src/managed_tcp_stack.rs, managed_tcp.rs,
+      managed_tcp_dns.rs, tcp_namespace.rs and proxy_routing.rs
+
+Two notes for anyone maintaining this file:
+
+- Code copied into this tree keeps its Apache-2.0 obligations. A file added from
+  another project must get a header naming its origin and an entry here.
+- Ideas are not attribution-bearing; only copied expression is. When a file is
+  rewritten into our own words it is removed from this list, because listing it would
+  overstate what was borrowed.

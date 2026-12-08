@@ -69,14 +69,17 @@ locally.
 
 ## Linux development box
 
-`linux-box` (Fedora 44, x86_64, 8 cores, 3.6 GB RAM) is the Linux verification target.
+The Linux verification target is a Fedora x86_64 box with 8 cores and 3.6 GB of RAM —
+small enough that the flags below matter. Any similar machine works; set `FEILIAN_LINUX_HOST`
+to its SSH host alias.
 
 - Repo lives at `~/code/feilian-agent`; push it with
-  `rsync -az --delete --exclude target/ --exclude .git/ --exclude internal/ ./ linux-box:~/code/feilian-agent/`.
+  `rsync -az --delete --exclude target/ --exclude .git/ --exclude internal/ ./ "$FEILIAN_LINUX_HOST:~/code/feilian-agent/"`.
 - Toolchain: rustup, minimal profile, 1.99.1 (matches `rust-toolchain.toml`).
 - **Network is high latency with packet loss** (RTT ~250 ms to 1.1.1.1, ~4.4 MB/s
   bulk). Direct `cargo fetch` is painfully slow; prefix builds with the LAN proxy:
-  `export https_proxy=http://192.0.2.1:1080 http_proxy=http://192.0.2.1:1080`.
+  `export https_proxy=http://<proxy>:<port> http_proxy=http://<proxy>:<port>` (crates.io is not always
+reachable from a home lab box).
   That proxy only exists while the Mac is on the same network.
 - Build with `-j 2`: 3.6 GB total RAM, and the linker is the peak consumer.
 - `bubblewrap 0.12.0` is installed and unprivileged user namespaces work, so the

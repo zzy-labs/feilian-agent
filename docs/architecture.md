@@ -405,7 +405,7 @@ Order follows the product: the IM door is the reason the project exists.
 | Risk | Impact | Mitigation |
 |---|---|---|
 | Platform sandboxes depend on OS primitives (`sandbox-exec` on macOS, `bwrap` + userns on Linux) | Missing/deprecated backend fails execution | Contained inside `feilian-exec`; fail closed at startup/call time rather than running unsandboxed |
-| Linux VPS has ~3 GB RAM | Slow or OOM parallel Linux builds | Build/test with `-j 2` on `linux-box`; develop on macOS and run `just verify-linux` before pushing |
+| Linux VPS has ~3 GB RAM | Slow or OOM parallel Linux builds | Build/test with `-j 2` on the Linux box; develop on macOS and run `just verify-linux` before pushing |
 | Chinese IM platforms are semi-open/private protocols | High adapter cost | Prefer official Bot/Webhook/Stream modes; personal WeChat excluded |
 | Publicly exposed daemon | Auth bypass | UDS by default; web binds `127.0.0.1` behind Pingclair + Cloudflare Access JWT + CSRF |
 

@@ -161,7 +161,7 @@ All credentials stay in OS keychain / `<FEILIAN_HOME>/secrets.env` (`0600`), nev
 
 ```toml
 [im]
-default_cwd = "/home/user/code"
+default_cwd = "~/code"
 mention_only_in_groups = true
 
 [im.telegram]

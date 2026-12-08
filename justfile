@@ -44,8 +44,8 @@ check-linux:
 # `#[cfg(target_os = "linux")]` is invisible to the local macOS build, so lint
 # and test failures in it can only be found here. Run before pushing.
 verify-linux:
-    rsync -az --delete --exclude 'target/' --exclude '.git/' --exclude 'internal/' --exclude 'web/node_modules/' -e ssh ./ linux-box:~/code/feilian-agent/
-    ssh linux-box 'cd ~/code/feilian-agent && export PATH="$HOME/.cargo/bin:$PATH" && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace -j 2'
+    rsync -az --delete --exclude 'target/' --exclude '.git/' --exclude 'internal/' --exclude 'web/node_modules/' -e ssh ./ "$FEILIAN_LINUX_HOST:~/code/feilian-agent/"
+    ssh "$FEILIAN_LINUX_HOST" 'cd ~/code/feilian-agent && export PATH="$HOME/.cargo/bin:$PATH" && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace -j 2'
 
 # Tests (nextest preferred)
 test *args:
