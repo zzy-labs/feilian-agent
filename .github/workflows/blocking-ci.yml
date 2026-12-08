@@ -30,6 +30,10 @@ jobs:
     name: rust-ci
     uses: ./.github/workflows/rust-ci.yml
 
+  web-ci:
+    name: web-ci
+    uses: ./.github/workflows/web-ci.yml
+
   required:
     name: CI required
     # Without `always()`, GitHub skips this job after a failed dependency and a
@@ -40,6 +44,7 @@ jobs:
       - codespell
       - repo-checks
       - rust-ci
+      - web-ci
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
