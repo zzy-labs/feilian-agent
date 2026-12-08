@@ -19,6 +19,10 @@
 
 # Web frontend node dependencies (built output under web/dist/ is embedded by feilian-web)
 /web/node_modules/
+# TypeScript incremental build state: an artifact of `tsc -b`, rewritten on every
+# build by any compiler version. Tracking it made the CI worktree check fail on a
+# file nobody edits.
+/web/tsconfig.tsbuildinfo
 
 # Internal, non-public material (business notes, credentials, drafts).
 # Never committed. If a file here later needs to be shared, move it out and
