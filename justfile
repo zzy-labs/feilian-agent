@@ -62,6 +62,7 @@ deny:
 # Structural checks that cargo/clippy cannot express (same script CI runs)
 repo-checks:
     python3 .github/scripts/verify_boundaries.py
+    python3 .github/scripts/check_secrets.py
 
 # Pre-commit gate: format + lint + structural + test
 ci: fmt-check clippy repo-checks test

@@ -25,4 +25,10 @@ jobs:
       - name: Verify crate manifests inherit workspace settings
         run: python3 .github/scripts/verify_manifests.py
 
+      # Private repositories only get GitHub secret scanning with Advanced Security,
+      # so the tree is checked here instead. A credential in a tracked file is a leak
+      # the moment it is committed, which makes this the cheapest place to catch it.
+      - name: Verify no credential-shaped strings are tracked
+        run: python3 .github/scripts/check_secrets.py
+
       - uses: ./.github/actions/check-clean-worktree
