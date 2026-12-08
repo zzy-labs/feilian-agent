@@ -428,7 +428,9 @@ process's own directory.
 - Clients send `.`, `auto`, `cwd` or an empty string when they have no preference. Those
   are placeholders, not paths.
 - A placeholder resolves to `[agent] workspace` (`~/feilian-working` by default), which is
-  created if missing. IM channels keep their own `default_cwd`, which takes precedence.
+  created if missing. An IM platform's `default_cwd` overrides it; `~` is expanded there
+  too, and leaving it unset means the channel shares the agent workspace rather than
+  inventing a directory.
 - A relative path is resolved against `[agent] workspace`; an absolute path is used as
   given, and refused before the turn starts if it is not a directory.
 - Sessions store the resolved absolute path. A `cwd` of `.` in the database means the

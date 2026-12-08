@@ -106,6 +106,9 @@ impl ImRouter {
                         .flatten()
                         .and_then(|cfg| cfg.default_cwd),
                 }?;
+                // `~` is expanded here: the router hands this to the daemon, which
+                // resolves relative paths against [agent] workspace, so a literal `~`
+                // would resolve to <workspace>/~/...
                 Some((platform, configured))
             })
             .collect();

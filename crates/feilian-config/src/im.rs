@@ -201,7 +201,8 @@ pub fn resolve_feishu(home: &Path) -> Result<Option<ResolvedFeishuConfig>> {
         .default_cwd
         .or(file.im.default_cwd)
         .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from);
+        // `~` is a path the user typed, not a directory named "~".
+        .map(|s| crate::expand_home(&s));
     let interactive_cards = cfg.interactive_cards.unwrap_or(true);
     let approval_mode = cfg.approval_mode.unwrap_or(if interactive_cards {
         ApprovalMode::Default
@@ -296,7 +297,8 @@ pub fn resolve_telegram(home: &Path) -> Result<Option<ResolvedTelegramConfig>> {
         .default_cwd
         .or(file.im.default_cwd)
         .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from);
+        // `~` is a path the user typed, not a directory named "~".
+        .map(|s| crate::expand_home(&s));
     let interactive_keyboards = cfg.interactive_keyboards.unwrap_or(true);
     let approval_mode = cfg.approval_mode.unwrap_or(if interactive_keyboards {
         ApprovalMode::Default
