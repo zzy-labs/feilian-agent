@@ -34,9 +34,15 @@ and any private correspondence that arises from project work.
 
 ## Reporting
 
-Report incidents to the maintainer at **conduct@example.com**. Reports are handled
-privately; we will not disclose the reporter's identity without consent. Expect an
-acknowledgement within seven days.
+Report incidents privately to the maintainer, [@zzy-labs](https://github.com/zzy-labs), by
+direct message on GitHub. If the incident involves a security matter, use
+[Security Advisories](https://github.com/zzy-labs/feilian-agent/security/advisories/new)
+instead — that channel is private by design and notifies the same person.
+
+Reports are handled privately; we will not disclose the reporter's identity without
+consent. Expect an acknowledgement within seven days.
+
+Do not open a public issue about a conduct incident.
 
 Maintainers will take whatever action the situation calls for, from a private conversation
 to a temporary or permanent ban from project spaces. Decisions are made in the interest of
