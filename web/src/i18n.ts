@@ -50,6 +50,7 @@ export interface Messages {
     send: string;
     steer: string;
     stop: string;
+    rename: string;
     modePrefix: string;
     modes: Record<string, string>;
     modeDescriptions: Record<string, string>;
@@ -322,6 +323,7 @@ export const DICT: Record<LangMode, Messages> = {
       send: "发送",
       steer: "引导",
       stop: "停止",
+    rename: "重命名对话（双击标题也可以）",
       modePrefix: "模式",
       modes: {
         auto: "auto · 自动安全",
@@ -659,6 +661,7 @@ export const DICT: Record<LangMode, Messages> = {
       send: "Send",
       steer: "Steer",
       stop: "Stop",
+    rename: "Rename this conversation (double-click the title)",
       modePrefix: "Mode",
       modes: {
         auto: "auto · Safe Auto",

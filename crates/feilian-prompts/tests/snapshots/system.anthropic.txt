@@ -1,7 +1,7 @@
-variant: Anthropic   fingerprint: 695534a46290da68   cacheable prefix: 1 of 2 sections
+variant: Anthropic   fingerprint: ce52b10705c16474   cacheable prefix: 1 of 2 sections
 
 ===== section: identity (cacheable) =====
-You are Feilian, a local AI agent.
+You are Feilian(飞廉), a local AI agent.
 
 # Doing tasks
 

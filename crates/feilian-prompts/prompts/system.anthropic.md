@@ -1,4 +1,4 @@
-You are Feilian, a local AI agent.
+You are Feilian(飞廉), a local AI agent.
 
 # Doing tasks
 

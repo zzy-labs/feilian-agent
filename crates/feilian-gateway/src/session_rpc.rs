@@ -27,11 +27,30 @@ impl Gateway {
                 interactive,
             } => self.create_session_rpc(title, cwd, interactive, writer)?,
             Request::SessionList => {
-                let sessions = self.store.list_sessions(50)?.iter().map(to_info).collect();
+                let sessions = self
+                    .store
+                    .list_sessions(50)?
+                    .iter()
+                    .map(|session| to_info(session, self.is_running(&session.id)))
+                    .collect();
                 write_json(writer, &Response::Sessions { sessions });
             }
             Request::SessionDelete { session_id } => {
                 self.delete_session_rpc(&session_id, writer)?;
+            }
+            Request::SessionRename { session_id, title } => {
+                let title = title.trim();
+                if title.is_empty() {
+                    write_json(
+                        writer,
+                        &Response::Error {
+                            message: "a session title cannot be empty".to_owned(),
+                        },
+                    );
+                } else {
+                    self.store.rename_session(&session_id, title, "user")?;
+                    self.session_rpc_reply(&session_id, writer)?;
+                }
             }
             Request::SessionResume {
                 session_id,
@@ -103,9 +122,32 @@ impl Gateway {
         write_json(
             writer,
             &Response::Session {
-                session: to_info(&session),
+                session: to_info(&session, self.is_running(&session.id)),
             },
         );
+        Ok(())
+    }
+
+    /// Reply with the session's current state, after a mutation.
+    fn session_rpc_reply(
+        &self,
+        session_id: &str,
+        writer: &mpsc::UnboundedSender<String>,
+    ) -> Result<()> {
+        match self.store.session(session_id)? {
+            Some(session) => write_json(
+                writer,
+                &Response::Session {
+                    session: to_info(&session, self.is_running(&session.id)),
+                },
+            ),
+            None => write_json(
+                writer,
+                &Response::Error {
+                    message: format!("no such session: {session_id}"),
+                },
+            ),
+        }
         Ok(())
     }
 
@@ -123,7 +165,7 @@ impl Gateway {
                 write_json(
                     writer,
                     &Response::Session {
-                        session: to_info(&session),
+                        session: to_info(&session, self.is_running(&session.id)),
                     },
                 );
             }
@@ -396,11 +438,12 @@ impl Gateway {
     }
 }
 
-fn to_info(session: &feilian_store::Session) -> SessionInfo {
+fn to_info(session: &feilian_store::Session, running: bool) -> SessionInfo {
     SessionInfo {
         id: session.id.clone(),
         title: session.title.clone(),
         cwd: session.cwd.clone(),
         updated_at: session.updated_at,
+        running,
     }
 }

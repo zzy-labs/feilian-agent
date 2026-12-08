@@ -16,6 +16,7 @@ export interface SessionInfo {
   title: string;
   cwd: string;
   updated_at: number;
+  running?: boolean;
 }
 
 export interface StoredMessage {

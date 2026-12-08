@@ -36,6 +36,11 @@ pub enum Request {
     SessionDelete {
         session_id: String,
     },
+    /// Rename a session. A named session is never renamed automatically again.
+    SessionRename {
+        session_id: String,
+        title: String,
+    },
     SessionResume {
         session_id: String,
         /// Optional override on resume so daemon restarts preserve interactive status.
@@ -472,6 +477,14 @@ pub struct SessionInfo {
     pub title: String,
     pub cwd: String,
     pub updated_at: i64,
+    /// Whether a turn is running right now.
+    ///
+    /// The client needs this to offer "stop": a turn started from another surface (IM,
+    /// the TUI, or this browser before a reload) sends no `turn_started` event to a
+    /// socket that was not there to receive it, so a client that only learned turn
+    /// state from events could never show the button.
+    #[serde(default)]
+    pub running: bool,
 }
 
 /// Summary of a finished turn.

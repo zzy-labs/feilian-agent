@@ -359,6 +359,7 @@ impl Gateway {
             | Request::SessionCreate { .. }
             | Request::SessionList
             | Request::SessionDelete { .. }
+            | Request::SessionRename { .. }
             | Request::SessionResume { .. }
             | Request::SessionMessages { .. }
             | Request::SessionEvents { .. }
@@ -516,6 +517,14 @@ impl Gateway {
             }
             Err(_) => None,
         }
+    }
+
+    /// Whether a turn is in flight on this session.
+    pub(crate) fn is_running(&self, session_id: &str) -> bool {
+        self.running
+            .lock()
+            .map(|running| running.contains_key(session_id))
+            .unwrap_or(false)
     }
 
     pub(crate) fn mark_finished(&self, session_id: &str) {

@@ -196,6 +196,8 @@ export function ChatPage({
   const [loadingHistory, setLoadingHistory] = useState(false);
 
   const activeId = activeSession?.id ?? null;
+  const [renaming, setRenaming] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
   const activeIdRef = useRef<string | null>(activeId);
   const selectionGenRef = useRef(0);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
@@ -217,7 +219,11 @@ export function ChatPage({
     setTokenStats(null);
     setLoadingHistory(true);
     try {
-      await client.resumeSession(id);
+      const info = await client.resumeSession(id);
+      // A turn may already be running here: started from another surface, or from this
+      // tab before a reload. Without this the stop button would never appear, and the
+      // only way to react would be to send another message.
+      setBusy(Boolean(info?.running));
       const msgs = await client.sessionMessages(id);
       if (selectionGenRef.current !== gen) return;
       setItems(parseHistory(msgs));
@@ -272,6 +278,18 @@ export function ChatPage({
       transcriptEndRef.current?.scrollIntoView({ behavior: "smooth" });
     }
   }, [items, busy]);
+
+  async function commitRename() {
+    const title = titleDraft.trim();
+    setRenaming(false);
+    if (!activeId || !title || title === activeSession?.title) return;
+    try {
+      await client.renameSession(activeId, title);
+      await onSessionsChanged();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  }
 
   function handleServerEvent(ev: ServerEvent) {
     // A turn outlives the view that started it: switching conversations keeps the
@@ -655,9 +673,32 @@ export function ChatPage({
             </button>
           )}
           <div className="stage-bar__title-wrap">
-            <span className="stage-bar__title">
-              {activeSession?.title || t.chat.activeSession}
-            </span>
+            {renaming && activeId ? (
+              <input
+                className="stage-bar__title-input"
+                value={titleDraft}
+                autoFocus
+                onChange={(e) => setTitleDraft(e.target.value)}
+                onBlur={() => void commitRename()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void commitRename();
+                  if (e.key === "Escape") setRenaming(false);
+                }}
+                maxLength={80}
+              />
+            ) : (
+              <button
+                type="button"
+                className="stage-bar__title"
+                title={t.chat.rename}
+                onDoubleClick={() => {
+                  setTitleDraft(activeSession?.title ?? "");
+                  setRenaming(true);
+                }}
+              >
+                {activeSession?.title || t.chat.activeSession}
+              </button>
+            )}
             {activeSession && (
               <span className="stage-bar__meta mono">
                 {activeSession.id.slice(0, 8)} · {activeSession.cwd}

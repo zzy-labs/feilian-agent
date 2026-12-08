@@ -31,6 +31,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/001_init.sql")),
     (2, include_str!("../migrations/002_plans.sql")),
     (3, include_str!("../migrations/003_im_bindings.sql")),
+    (4, include_str!("../migrations/004_session_titles.sql")),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -267,6 +268,33 @@ impl Store {
         tx.commit()?;
 
         Ok((next_seq, id))
+    }
+
+    /// Rename a session and record that a human chose the name.
+    ///
+    /// `title_source` exists so automatic titling can tell "nobody has named this yet"
+    /// from "someone named it on purpose": regenerating over a user's name is the kind
+    /// of small rudeness that makes a product feel broken.
+    pub fn rename_session(&self, session_id: &str, title: &str, source: &str) -> Result<()> {
+        let conn = self.conn()?;
+        conn.execute(
+            "UPDATE sessions SET title = ?1, title_source = ?2, updated_at = ?3 WHERE id = ?4",
+            params![title, source, now_ms(), session_id],
+        )?;
+        Ok(())
+    }
+
+    /// Title plus where it came from (`default`, `auto`, `user`).
+    pub fn session_title(&self, session_id: &str) -> Result<Option<(String, String)>> {
+        let conn = self.conn()?;
+        let row = conn
+            .query_row(
+                "SELECT title, title_source FROM sessions WHERE id = ?1",
+                [session_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(row)
     }
 
     pub fn messages(&self, session_id: &str) -> Result<Vec<Message>> {

@@ -260,6 +260,15 @@ export class FeilianWsClient {
     return resp.session;
   }
 
+  /** Rename a conversation. The daemon records that a human chose the name. */
+  public async renameSession(sessionId: string, title: string): Promise<SessionInfo> {
+    const resp = await this.call<Extract<ProtocolResponse, { type: "session" }>>(
+      { method: "session_rename", session_id: sessionId, title },
+      ["session"],
+    );
+    return resp.session;
+  }
+
   public async resumeSession(sessionId: string): Promise<SessionInfo> {
     const resp = await this.call<Extract<ProtocolResponse, { type: "session" }>>(
       { method: "session_resume", session_id: sessionId, interactive: true },
