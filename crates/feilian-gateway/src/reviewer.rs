@@ -132,7 +132,13 @@ mod tests {
         .expect("render");
         let text = rendered.text();
         assert!(text.contains("sandbox"));
-        assert!(text.contains("exactly one word"));
+        // The requirement is a one-word answer, not a particular sentence: the prompt
+        // is rewritten from time to time and the parser must keep working across that.
+        let lower = text.to_lowercase();
+        assert!(
+            lower.contains("one word") || lower.contains("single word"),
+            "the reviewer prompt no longer demands a one-word answer:\n{text}"
+        );
         assert!(text.contains("exec_command"));
     }
 
