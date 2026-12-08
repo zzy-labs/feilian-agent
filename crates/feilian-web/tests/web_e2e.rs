@@ -417,11 +417,11 @@ async fn web_e2e_access_jwt_csrf_tui_session_join_and_mutations() {
     send_req(
         &mut ws_stream,
         Request::SettingsUpdate {
-            update: WebSettingsUpdate {
+            update: Box::new(WebSettingsUpdate {
                 approval_mode: Some("default".to_owned()),
                 max_steps: Some(33),
                 ..WebSettingsUpdate::default()
-            },
+            }),
         },
     )
     .await;

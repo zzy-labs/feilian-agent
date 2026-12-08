@@ -25,6 +25,7 @@ use tokio::sync::mpsc;
 mod approver;
 mod im_rpc;
 mod manage_rpc;
+mod manage_settings;
 mod reviewer;
 mod session_rpc;
 mod subagent;
@@ -357,6 +358,7 @@ impl Gateway {
             Request::Initialize { .. }
             | Request::SessionCreate { .. }
             | Request::SessionList
+            | Request::SessionDelete { .. }
             | Request::SessionResume { .. }
             | Request::SessionMessages { .. }
             | Request::SessionEvents { .. }

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { DropdownSelect } from "../components/DropdownSelect";
 import type { Messages } from "../i18n";
 import type { MemorySnapshot } from "../types";
 import type { FeilianWsClient } from "../wsClient";
@@ -114,13 +115,18 @@ export function MemoryPage({ client, t }: MemoryPageProps) {
             </div>
 
             <form onSubmit={(e) => void handleSave(e)} className="form-stack">
-              <label className="field">
+              <div className="field">
                 <span>{t.memory.scope}</span>
-                <select value={scope} onChange={(e) => setScope(e.target.value as "user" | "memory")}>
-                  <option value="memory">{t.memory.scopeMemoryOption}</option>
-                  <option value="user">{t.memory.scopeUserOption}</option>
-                </select>
-              </label>
+                <DropdownSelect
+                  value={scope}
+                  onChange={(next) => setScope(next as "user" | "memory")}
+                  ariaLabel={t.memory.scope}
+                  options={[
+                    { value: "memory", label: t.memory.scopeMemoryOption },
+                    { value: "user", label: t.memory.scopeUserOption },
+                  ]}
+                />
+              </div>
               <label className="field">
                 <span>{t.memory.key}</span>
                 <input

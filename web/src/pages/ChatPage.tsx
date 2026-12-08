@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { DropdownSelect } from "../components/DropdownSelect";
 import { IconSend, IconSidebar } from "../components/Icons";
 import { Markdown } from "../components/Markdown";
 import { ToolTraceGroup } from "../components/ToolCallCard";
@@ -95,6 +96,10 @@ function pushToolsToTranscript(out: TranscriptItem[], tools: ToolCallEntry[]) {
   }
 }
 
+function stripSystemReminders(raw: string): string {
+  return raw.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, "").trim();
+}
+
 export function parseHistory(rows: StoredMessage[]): TranscriptItem[] {
   const out: TranscriptItem[] = [];
   const byCallId = new Map<string, ToolCallEntry>();
@@ -115,8 +120,9 @@ export function parseHistory(rows: StoredMessage[]): TranscriptItem[] {
     const text = typeof parsed.content === "string" ? parsed.content : "";
 
     if (row.role === "user") {
-      if (text.trim() !== "") {
-        out.push({ id: uid(), kind: "user", text });
+      const visible = stripSystemReminders(text);
+      if (visible !== "") {
+        out.push({ id: uid(), kind: "user", text: visible });
       }
     } else if (row.role === "assistant") {
       if (text.trim() !== "") {
@@ -554,28 +560,17 @@ export function ChatPage({
     }
   }
 
-  async function handleCompact() {
-    if (!activeId) return;
-    try {
-      const res = await client.compact(activeId);
-      setItems((prev) => [
-        ...prev,
-        {
-          id: uid(),
-          kind: "system",
-          text: t.chat.compactedNotice(res.before_messages, res.after_messages),
-        },
-      ]);
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
-    }
-  }
-
   const lastAssistantIdx = findLastIdx(
     items,
     (it) => it.kind === "tool_group" || it.kind === "assistant",
   );
   const isEmptyWelcome = items.length === 0 && !busy && !loadingHistory;
+  const modeOptions = [
+    { value: "auto", label: t.chat.modes.auto, description: t.chat.modeDescriptions.auto },
+    { value: "default", label: t.chat.modes.default, description: t.chat.modeDescriptions.default },
+    { value: "dont_ask", label: t.chat.modes.dont_ask, description: t.chat.modeDescriptions.dont_ask },
+    { value: "bypass", label: t.chat.modes.bypass, description: t.chat.modeDescriptions.bypass },
+  ];
 
   const composerEl = (
     <div className={`composer-shell ${isEmptyWelcome ? "composer-shell--centered" : ""}`}>
@@ -594,33 +589,15 @@ export function ChatPage({
         />
         <div className="composer__bar">
           <div className="composer__left">
-            <select
+            <DropdownSelect
               value={mode}
-              onChange={(e) => void handleModeChange(e.target.value)}
-              aria-label={t.chat.modePrefix}
-              className="btn btn--pill"
-            >
-              <option value="auto">
-                {t.chat.modePrefix}: {t.chat.modes.auto}
-              </option>
-              <option value="default">
-                {t.chat.modePrefix}: {t.chat.modes.default}
-              </option>
-              <option value="dont_ask">
-                {t.chat.modePrefix}: {t.chat.modes.dont_ask}
-              </option>
-              <option value="bypass">
-                {t.chat.modePrefix}: {t.chat.modes.bypass}
-              </option>
-            </select>
-            <button
-              type="button"
-              className="btn btn--pill"
-              disabled={busy || !activeId}
-              onClick={() => void handleCompact()}
-            >
-              {t.chat.compact}
-            </button>
+              options={modeOptions}
+              onChange={(next) => void handleModeChange(next)}
+              ariaLabel={t.chat.modePrefix}
+              prefix={`${t.chat.modePrefix} ·`}
+              direction="up"
+              variant="pill"
+            />
           </div>
           <div className="composer__right">
             {busy && activeId && (

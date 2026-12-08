@@ -18,6 +18,7 @@ use feilian_protocol::{
 };
 use tokio::sync::mpsc;
 
+use crate::manage_settings::{apply_extended_patches, fallback_view, view_from_snapshot};
 use crate::{Gateway, ModelConfig, Result, approver, write_json};
 
 impl Gateway {
@@ -28,7 +29,7 @@ impl Gateway {
     ) -> Result<()> {
         match request {
             Request::SettingsGet => self.handle_settings_get(writer),
-            Request::SettingsUpdate { update } => self.handle_settings_update(update, writer),
+            Request::SettingsUpdate { update } => self.handle_settings_update(*update, writer),
             Request::SkillsList => self.handle_skills_list(writer),
             Request::SkillGet { name } => self.handle_skill_get(&name, writer),
             Request::SkillSetEnabled { name, enabled } => {
@@ -51,57 +52,23 @@ impl Gateway {
     }
 
     fn build_settings_view(&self, home: &Path) -> WebSettingsView {
-        if let Ok(snap) = inspect_editable_settings(home) {
-            let live = self.current_model();
-            let (present, last4) = if snap.api_key_present {
-                (true, snap.api_key_last4)
-            } else {
-                mask_live_key(&live.api_key)
-            };
-            return WebSettingsView {
-                profile_name: snap.profile_name,
-                provider: snap.provider,
-                wire: wire_name(snap.wire).to_owned(),
-                base_url: snap.base_url,
-                model: snap.model,
-                api_key_env: snap.api_key_env,
-                api_key_present: present,
-                api_key_last4: last4,
-                approval_mode: snap.approval_mode,
-                review_enabled: snap.review_enabled,
-                review_model: snap.review_model,
-                compact_trigger_messages: snap.compact_trigger_messages,
-                compact_trigger_percent: snap.compact_trigger_percent,
-                max_steps: snap.max_steps,
-                persona: read_persona_at(home),
-            };
-        }
-
         let live = self.current_model();
-        let (present, last4) = mask_live_key(&live.api_key);
-        WebSettingsView {
-            profile_name: "default".to_owned(),
-            provider: live.provider.clone(),
-            wire: wire_name(live.wire).to_owned(),
-            base_url: live.base_url.clone(),
-            model: live.model.clone(),
-            api_key_env: "FEILIAN_API_KEY".to_owned(),
-            api_key_present: present,
-            api_key_last4: last4,
-            approval_mode: approval_name(live.approval_mode).to_owned(),
-            review_enabled: live.auto_review,
-            review_model: live.review_model.clone(),
-            compact_trigger_messages: live.compact_trigger_messages,
-            compact_trigger_percent: live.compact_trigger_percent,
-            max_steps: live.max_steps,
-            persona: read_persona_at(home),
+        let persona = read_persona_at(home);
+        if let Ok(snap) = inspect_editable_settings(home) {
+            return view_from_snapshot(snap, &live, persona);
         }
+        fallback_view(&live, approval_name(live.approval_mode).to_owned(), persona)
     }
 
     fn handle_settings_get(&self, writer: &mpsc::UnboundedSender<String>) {
         let home = self.effective_home();
         let settings = self.build_settings_view(&home);
-        write_json(writer, &Response::Settings { settings });
+        write_json(
+            writer,
+            &Response::Settings {
+                settings: Box::new(settings),
+            },
+        );
     }
 
     fn handle_settings_update(
@@ -111,7 +78,12 @@ impl Gateway {
     ) {
         let home = self.effective_home();
         match self.apply_settings_update(&home, update) {
-            Ok(settings) => write_json(writer, &Response::Settings { settings }),
+            Ok(settings) => write_json(
+                writer,
+                &Response::Settings {
+                    settings: Box::new(settings),
+                },
+            ),
             Err(message) => write_json(writer, &Response::Error { message }),
         }
     }
@@ -127,6 +99,7 @@ impl Gateway {
 
         apply_profile_patch(&mut cfg, &profile_key, &update, &mut next_live)?;
         apply_runtime_patch(&mut cfg, &update, &mut next_live)?;
+        apply_extended_patches(home, &mut cfg, &profile_key, &update, &mut next_live)?;
 
         if let Some(raw_key) = update
             .api_key
@@ -489,32 +462,11 @@ fn collect_memory_snapshot(
     })
 }
 
-fn mask_live_key(val: &str) -> (bool, Option<String>) {
-    if val.is_empty() {
-        return (false, None);
-    }
-    let count = val.chars().count();
-    let tail = if count >= 6 {
-        val.chars().skip(count.saturating_sub(4)).collect()
-    } else {
-        "••••".to_owned()
-    };
-    (true, Some(tail))
-}
-
 fn read_persona_at(home: &Path) -> Option<String> {
     std::fs::read_to_string(home.join("persona.md"))
         .ok()
         .filter(|s| !s.trim().is_empty())
         .or_else(read_persona)
-}
-
-fn wire_name(wire: feilian_config::WireKind) -> &'static str {
-    match wire {
-        feilian_config::WireKind::ChatCompletions => "chat_completions",
-        feilian_config::WireKind::Responses => "responses",
-        feilian_config::WireKind::AnthropicMessages => "anthropic_messages",
-    }
 }
 
 fn approval_name(mode: ApprovalMode) -> &'static str {

@@ -32,6 +32,10 @@ pub enum Request {
         interactive: Option<bool>,
     },
     SessionList,
+    /// Permanently delete a session and its associated transcript/events.
+    SessionDelete {
+        session_id: String,
+    },
     SessionResume {
         session_id: String,
         /// Optional override on resume so daemon restarts preserve interactive status.
@@ -127,7 +131,7 @@ pub enum Request {
     SettingsGet,
     /// Update persisted settings (and optional write-only API key) via the daemon.
     SettingsUpdate {
-        update: WebSettingsUpdate,
+        update: Box<WebSettingsUpdate>,
     },
     /// List indexed skills (enabled and disabled).
     SkillsList,
@@ -168,6 +172,9 @@ pub enum Response {
     Sessions {
         sessions: Vec<SessionInfo>,
     },
+    SessionDeleted {
+        session_id: String,
+    },
     TurnCompleted {
         outcome: TurnSummary,
     },
@@ -204,7 +211,7 @@ pub enum Response {
         cursor: Option<String>,
     },
     Settings {
-        settings: WebSettingsView,
+        settings: Box<WebSettingsView>,
     },
     Skills {
         skills: Vec<SkillSummary>,
@@ -244,21 +251,99 @@ pub struct WebSettingsView {
     pub max_steps: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persona: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_api_key_env: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_api_key_present: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_api_key_last4: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_timeout_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_rules: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deny_rules: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_network: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_allow: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_deny: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_recent_tool_results: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_chars: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_chars: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_max_lines: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feishu_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feishu_app_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feishu_app_secret_env: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feishu_app_secret_present: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feishu_app_secret_last4: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feishu_domain: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feishu_mention_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feishu_streaming: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feishu_typing_reaction: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telegram_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telegram_bot_token_env: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telegram_bot_token_present: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telegram_bot_token_last4: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telegram_api_base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telegram_mention_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telegram_streaming: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telegram_reaction_on_receive: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telegram_processing_reaction: Option<String>,
 }
 
-/// Settings patch submitted from the Web Settings page (write-only API key).
+/// Settings patch submitted from the Web Settings page (write-only secrets).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebSettingsUpdate {
     #[serde(default)]
     pub provider: Option<String>,
     #[serde(default)]
+    pub wire: Option<String>,
+    #[serde(default)]
     pub base_url: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
+    pub context_window: Option<u32>,
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+    #[serde(default)]
     pub api_key: Option<String>,
     #[serde(default)]
     pub approval_mode: Option<String>,
+    #[serde(default)]
+    pub approval_timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub allow_rules: Option<Vec<String>>,
+    #[serde(default)]
+    pub deny_rules: Option<Vec<String>>,
     #[serde(default)]
     pub review_enabled: Option<bool>,
     #[serde(default)]
@@ -268,9 +353,61 @@ pub struct WebSettingsUpdate {
     #[serde(default)]
     pub compact_trigger_percent: Option<u8>,
     #[serde(default)]
+    pub keep_recent_tool_results: Option<usize>,
+    #[serde(default)]
     pub max_steps: Option<usize>,
     #[serde(default)]
     pub persona: Option<String>,
+    #[serde(default)]
+    pub search_endpoint: Option<String>,
+    #[serde(default)]
+    pub search_api_key_env: Option<String>,
+    #[serde(default)]
+    pub search_api_key: Option<String>,
+    #[serde(default)]
+    pub sandbox_network: Option<bool>,
+    #[serde(default)]
+    pub egress_allow: Option<Vec<String>>,
+    #[serde(default)]
+    pub egress_deny: Option<Vec<String>>,
+    #[serde(default)]
+    pub memory_chars: Option<usize>,
+    #[serde(default)]
+    pub user_chars: Option<usize>,
+    #[serde(default)]
+    pub memory_max_lines: Option<usize>,
+    #[serde(default)]
+    pub feishu_enabled: Option<bool>,
+    #[serde(default)]
+    pub feishu_app_id: Option<String>,
+    #[serde(default)]
+    pub feishu_app_secret_env: Option<String>,
+    #[serde(default)]
+    pub feishu_app_secret: Option<String>,
+    #[serde(default)]
+    pub feishu_domain: Option<String>,
+    #[serde(default)]
+    pub feishu_mention_only: Option<bool>,
+    #[serde(default)]
+    pub feishu_streaming: Option<bool>,
+    #[serde(default)]
+    pub feishu_typing_reaction: Option<bool>,
+    #[serde(default)]
+    pub telegram_enabled: Option<bool>,
+    #[serde(default)]
+    pub telegram_bot_token_env: Option<String>,
+    #[serde(default)]
+    pub telegram_bot_token: Option<String>,
+    #[serde(default)]
+    pub telegram_api_base: Option<String>,
+    #[serde(default)]
+    pub telegram_mention_only: Option<bool>,
+    #[serde(default)]
+    pub telegram_streaming: Option<bool>,
+    #[serde(default)]
+    pub telegram_reaction_on_receive: Option<bool>,
+    #[serde(default)]
+    pub telegram_processing_reaction: Option<String>,
 }
 
 /// Indexed skill row returned by `SkillsList`.
@@ -517,11 +654,11 @@ mod tests {
     #[test]
     fn management_requests_round_trip() {
         let req = Request::SettingsUpdate {
-            update: WebSettingsUpdate {
+            update: Box::new(WebSettingsUpdate {
                 model: Some("deepseek-reasoner".to_owned()),
                 api_key: Some("sk-secret".to_owned()),
                 ..WebSettingsUpdate::default()
-            },
+            }),
         };
         let raw = serde_json::to_string(&req).expect("serialize");
         assert!(raw.contains("\"method\":\"settings_update\""));

@@ -30,6 +30,9 @@ impl Gateway {
                 let sessions = self.store.list_sessions(50)?.iter().map(to_info).collect();
                 write_json(writer, &Response::Sessions { sessions });
             }
+            Request::SessionDelete { session_id } => {
+                self.delete_session_rpc(&session_id, writer)?;
+            }
             Request::SessionResume {
                 session_id,
                 interactive,
@@ -335,6 +338,58 @@ impl Gateway {
             writer,
             &Response::ModeUpdated {
                 mode: normalized.to_owned(),
+            },
+        );
+        Ok(())
+    }
+
+    fn delete_session_rpc(
+        &self,
+        session_id: &str,
+        writer: &mpsc::UnboundedSender<String>,
+    ) -> Result<()> {
+        let busy = self
+            .running
+            .lock()
+            .map(|r| r.contains_key(session_id))
+            .unwrap_or(false);
+        if busy {
+            write_json(
+                writer,
+                &Response::Error {
+                    message: format!("cannot delete session {session_id} while a turn is running"),
+                },
+            );
+            return Ok(());
+        }
+        if let Err(err) = self.store.delete_session(session_id) {
+            write_json(
+                writer,
+                &Response::Error {
+                    message: err.to_string(),
+                },
+            );
+            return Ok(());
+        }
+        if let Ok(mut hub) = self.hub.lock() {
+            hub.watchers.remove(session_id);
+        }
+        if let Ok(mut modes) = self.session_modes.lock() {
+            modes.remove(session_id);
+        }
+        if let Ok(mut reads) = self.session_reads.lock() {
+            reads.remove(session_id);
+        }
+        if let Ok(mut tokens) = self.session_tokens.lock() {
+            tokens.remove(session_id);
+        }
+        if let Ok(mut interactive) = self.interactive_sessions.lock() {
+            interactive.remove(session_id);
+        }
+        write_json(
+            writer,
+            &Response::SessionDeleted {
+                session_id: session_id.to_owned(),
             },
         );
         Ok(())

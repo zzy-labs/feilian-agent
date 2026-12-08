@@ -166,3 +166,40 @@ export function IconSend(props: IconProps) {
     </Svg>
   );
 }
+
+export function IconTrash(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M4.5 6h11" />
+      <path d="M8 6V4.4A1.2 1.2 0 0 1 9.2 3.2h1.6A1.2 1.2 0 0 1 12 4.4V6" />
+      <path d="M6.2 6l.7 9.4a1.4 1.4 0 0 0 1.4 1.3h3.4a1.4 1.4 0 0 0 1.4-1.3L13.8 6" />
+    </Svg>
+  );
+}
+
+export function IconWand(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M4 16 14.5 5.5a1.5 1.5 0 0 1 2.1 2.1L6.1 18.1 4 16Z" />
+      <path d="m12 8 2 2" />
+      <path d="M5.5 4.5v2M4.5 5.5h2M15.5 13v2M14.5 14h2" />
+    </Svg>
+  );
+}
+
+export function IconShield(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M10 3.2 16 5.6v4.6c0 3.7-2.6 6.4-6 7.5-3.4-1.1-6-3.8-6-7.5V5.6l6-2.4Z" />
+      <path d="m7.6 10.3 1.7 1.7 3.4-3.6" />
+    </Svg>
+  );
+}
+
+export function IconMessage(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M4.5 5.2A2.2 2.2 0 0 1 6.7 3h6.6a2.2 2.2 0 0 1 2.2 2.2v6.6a2.2 2.2 0 0 1-2.2 2.2H8.5L5 17v-3h-.3A2.2 2.2 0 0 1 2.5 11.8" />
+    </Svg>
+  );
+}

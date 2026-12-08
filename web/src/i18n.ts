@@ -13,11 +13,15 @@ export interface Messages {
     recentSessions: string;
     noSessions: string;
     untitledSession: string;
+    deleteChat: string;
+    confirmDelete: string;
+    cancelDelete: string;
     nav: Record<RouteTab, string>;
     userMenu: string;
     devMode: string;
     accessMode: string;
     settingsItem: string;
+    wizardItem: string;
     themeLabel: string;
     themes: Record<ThemeMode, string>;
     languageLabel: string;
@@ -32,6 +36,9 @@ export interface Messages {
   };
   banners: {
     insecureDev: string;
+    firstRunSetupTitle: string;
+    firstRunSetupDesc: string;
+    openWizardBtn: string;
   };
   chat: {
     activeSession: string;
@@ -43,9 +50,9 @@ export interface Messages {
     send: string;
     steer: string;
     stop: string;
-    compact: string;
     modePrefix: string;
     modes: Record<string, string>;
+    modeDescriptions: Record<string, string>;
     approvalTitle: string;
     allow: string;
     deny: string;
@@ -86,27 +93,109 @@ export interface Messages {
     lede: string;
     backToChat: string;
     savedNotice: string;
+    restartHint: string;
+    tabs: {
+      wizard: string;
+      model: string;
+      agent: string;
+      safety: string;
+      channels: string;
+    };
+    wizard: {
+      eyebrow: string;
+      title: string;
+      lede: string;
+      stepLabels: [string, string, string, string];
+      next: string;
+      prev: string;
+      finishAndApply: string;
+      skipSetup: string;
+      step1Title: string;
+      step1Hint: string;
+      step2Title: string;
+      step2Hint: string;
+      step3Title: string;
+      step3Hint: string;
+      step4Title: string;
+      step4Hint: string;
+      personaPresets: Array<{ id: string; label: string; desc: string; prompt: string }>;
+      summaryProvider: string;
+      summaryModel: string;
+      summaryApproval: string;
+      summarySearch: string;
+      summaryChannels: string;
+      configured: string;
+      notConfigured: string;
+    };
     modelSectionEyebrow: string;
     modelSectionTitle: string;
     provider: string;
+    wireKind: string;
+    wireOptions: Record<string, string>;
     baseUrl: string;
     defaultModel: string;
+    contextWindow: string;
+    apiKeyEnv: string;
     apiKeyLabel: (envKey: string) => string;
     apiKeySavedPlaceholder: (last4: string) => string;
     apiKeyEmptyPlaceholder: string;
     apiKeyHelp: string;
+    searchSectionEyebrow: string;
+    searchSectionTitle: string;
+    searchEndpoint: string;
+    searchEndpointPlaceholder: string;
+    searchKeyEnv: string;
+    searchKeyLabel: string;
+    agentSectionEyebrow: string;
+    agentSectionTitle: string;
+    personaLabel: string;
+    personaPlaceholder: string;
+    maxSteps: string;
+    compactSectionEyebrow: string;
+    compactSectionTitle: string;
+    compactMsgs: string;
+    compactPct: string;
+    keepRecentTools: string;
+    memoryMemoryChars: string;
+    memoryUserChars: string;
+    memoryMaxLines: string;
     safetySectionEyebrow: string;
     safetySectionTitle: string;
     approvalMode: string;
+    approvalTimeout: string;
     autoReviewer: string;
     enabled: string;
     disabled: string;
     reviewModel: string;
-    compactMsgs: string;
-    compactPct: string;
-    maxSteps: string;
-    personaLabel: string;
-    personaPlaceholder: string;
+    allowRulesLabel: string;
+    denyRulesLabel: string;
+    rulesPlaceholder: string;
+    sandboxEyebrow: string;
+    sandboxTitle: string;
+    sandboxNetwork: string;
+    sandboxNetworkDesc: string;
+    egressAllowLabel: string;
+    egressDenyLabel: string;
+    channelsEyebrow: string;
+    channelsTitle: string;
+    channelsRestartBadge: string;
+    feishuTitle: string;
+    feishuEnabled: string;
+    feishuAppId: string;
+    feishuSecretLabel: string;
+    feishuDomain: string;
+    feishuDomainOptions: Array<{ value: string; label: string }>;
+    feishuMentionOnly: string;
+    feishuStreaming: string;
+    feishuTypingReaction: string;
+    telegramTitle: string;
+    telegramEnabled: string;
+    telegramTokenLabel: string;
+    telegramApiBase: string;
+    telegramMentionOnly: string;
+    telegramStreaming: string;
+    telegramReactionOnReceive: string;
+    telegramReactionEmoji: string;
     saving: string;
     save: string;
     modeOptions: Record<string, string>;
@@ -185,6 +274,9 @@ export const DICT: Record<LangMode, Messages> = {
       recentSessions: "最近对话",
       noSessions: "暂无匹配的对话",
       untitledSession: "未命名对话",
+      deleteChat: "删除对话",
+      confirmDelete: "删除",
+      cancelDelete: "取消",
       nav: {
         chat: "对话",
         skills: "技能",
@@ -196,6 +288,7 @@ export const DICT: Record<LangMode, Messages> = {
       devMode: "本地开发",
       accessMode: "Access",
       settingsItem: "设置与模型",
+      wizardItem: "首次配置向导",
       themeLabel: "外观",
       themes: {
         system: "跟随系统",
@@ -215,6 +308,9 @@ export const DICT: Record<LangMode, Messages> = {
     banners: {
       insecureDev:
         "当前运行在本地回环开发模式（FEILIAN_WEB_INSECURE=1），仅限本机访问并跳过 Cloudflare Access JWT 校验。",
+      firstRunSetupTitle: "欢迎使用飞廉 — 尚未配置模型 API Key",
+      firstRunSetupDesc: "可点击「首次配置向导」用 4 步快速完成模型、人设、沙箱与 IM 渠道初始化。",
+      openWizardBtn: "打开配置向导",
     },
     chat: {
       activeSession: "当前对话",
@@ -226,13 +322,18 @@ export const DICT: Record<LangMode, Messages> = {
       send: "发送",
       steer: "引导",
       stop: "停止",
-      compact: "压缩上下文",
-      modePrefix: "审批",
+      modePrefix: "模式",
       modes: {
-        auto: "auto（自动安全执行）",
-        default: "default（交互确认）",
-        dont_ask: "dont_ask（无交互拒绝）",
-        bypass: "bypass（免审批放行）",
+        auto: "auto · 自动安全",
+        default: "default · 逐项确认",
+        dont_ask: "dont_ask · 无人值守",
+        bypass: "bypass · 免审批",
+      },
+      modeDescriptions: {
+        auto: "沙箱内安全操作自动放行，高危或越界操作触发确认 / 审查",
+        default: "除只读外的重要修改与命令均先询问确认",
+        dont_ask: "仅放行允许规则，其余高危动作直接安全拒绝",
+        bypass: "仅在可信隔离测试环境使用，免除人工确认",
       },
       approvalTitle: "请求执行确认",
       allow: "允许执行",
@@ -244,7 +345,8 @@ export const DICT: Record<LangMode, Messages> = {
       stoppedByUser: "已由用户中止",
       steeredNotice: (text) => `已注入引导：${text}`,
       compactedNotice: (before, after) => `已压缩上下文：${before} → ${after} 条消息`,
-      injectionWarning: (tool, count) => `安全提示：${tool} 返回内容命中 ${count} 条疑似提示注入模式（已作为纯数据处理）`,
+      injectionWarning: (tool, count) =>
+        `安全提示：${tool} 返回内容命中 ${count} 条疑似提示注入模式（已作为纯数据处理）`,
       subagentStarted: (agentType, desc) => `已启动子智能体 [${agentType}]：${desc}`,
       subagentFinished: (agentType, ok, summary) =>
         `子智能体 ${agentType} ${ok ? "已完成" : "失败"}：${summary}`,
@@ -287,38 +389,149 @@ export const DICT: Record<LangMode, Messages> = {
       },
     },
     settings: {
-      eyebrow: "守护进程配置",
+      eyebrow: "守护进程配置中心",
       title: "设置",
-      lede: "通过守护进程 RPC 写入 config.toml 与系统钥匙串 / secrets.env。API Key 为只写字段，不会回传浏览器。",
+      lede: "通过守护进程统一写入 config.toml、系统钥匙串 / secrets.env 与 persona.md。所有密钥只写不回传。",
       backToChat: "返回对话",
-      savedNotice: "设置已保存，新配置与密钥将在下一轮对话立即生效。",
+      savedNotice: "设置已保存。模型参数、密钥、审批策略与人设将在下一轮对话立即热生效。",
+      restartHint: "IM 渠道凭证与 egress 代理名单变更会在下次重启 daemon 时生效。",
+      tabs: {
+        wizard: "配置向导",
+        model: "模型与搜索",
+        agent: "Agent 与记忆",
+        safety: "安全与沙箱",
+        channels: "IM 渠道",
+      },
+      wizard: {
+        eyebrow: "Hermes 风格向导",
+        title: "飞廉初始化配置向导",
+        lede: "按步骤完成推理模型、助手人格、安全沙箱与 IM 机器人设置；已有配置会保留并在对应步骤展示。",
+        stepLabels: ["1. 推理模型与密钥", "2. 人设与行为上限", "3. 安全与联网搜索", "4. 渠道与确认生效"],
+        next: "下一步 →",
+        prev: "← 上一步",
+        finishAndApply: "完成配置并生效",
+        skipSetup: "跳过向导",
+        step1Title: "选择模型服务商并配置凭证",
+        step1Hint: "点击常用服务商可自动填充协议格式、API 地址和推荐模型；也可以自由填写任意兼容端点。",
+        step2Title: "设定助手人格（persona.md）与轮次限制",
+        step2Hint: "参考 hermes-agent 的灵魂设定：选择一套快捷模板或自行编写，控制步数与记忆预算。",
+        step3Title: "配置执行审批模式、沙箱网络与网页搜索",
+        step3Hint: "默认关闭沙箱主机直连网络以防数据外泄；可按需配置独立网页搜索端点。",
+        step4Title: "可选接入飞书 / Telegram 机器人并完成应用",
+        step4Hint: "飞廉的 IM 适配器支持收到消息立刻贴表情反馈（如 Telegram 👀）与卡片流式输出。",
+        personaPresets: [
+          {
+            id: "concise-zh",
+            label: "务实工程助手（推荐）",
+            desc: "中文沟通直接高效，先查证据后改代码",
+            prompt:
+              "默认使用简洁清晰的中文回复；动手前先阅读相关代码与配置事实，完成改动后附上实测结果。",
+          },
+          {
+            id: "reviewer",
+            label: "严谨审查搭档",
+            desc: "优先关注边界条件、安全隐患与可回滚性",
+            prompt:
+              "在给出结论或修改代码时，主动检查安全边界、并发竞态与错误处理；不确定时直接指出缺少哪项验证。",
+          },
+          {
+            id: "daily-assistant",
+            label: "全能个人助理",
+            desc: "适合日常办公、日程/文档协作与跨设备对话",
+            prompt:
+              "保持友好自然的对话风格，善于把复杂事项拆解成清晰清单，主动记住用户的长期偏好。",
+          },
+        ],
+        summaryProvider: "推理服务商",
+        summaryModel: "模型与协议",
+        summaryApproval: "审批与沙箱",
+        summarySearch: "网页搜索",
+        summaryChannels: "IM 渠道",
+        configured: "已配置",
+        notConfigured: "未设置",
+      },
       modelSectionEyebrow: "模型与凭证",
-      modelSectionTitle: "模型提供商",
+      modelSectionTitle: "推理端点与密钥",
       provider: "服务商",
+      wireKind: "协议线缆（Wire）",
+      wireOptions: {
+        chat_completions: "Chat Completions（DeepSeek / OpenRouter / 兼容接口）",
+        responses: "OpenAI Responses API",
+        anthropic_messages: "Anthropic Messages API",
+      },
       baseUrl: "接口 Base URL",
       defaultModel: "默认模型",
+      contextWindow: "上下文窗口（Tokens）",
+      apiKeyEnv: "密钥环境变量名",
       apiKeyLabel: (envKey) => `API Key（${envKey}）`,
       apiKeySavedPlaceholder: (last4) => `已保存（••••${last4}）— 留空则保持不变`,
       apiKeyEmptyPlaceholder: "粘贴新的 API Key",
-      apiKeyHelp: "只写保护：已保存的密钥永远不会传回前端页面。",
-      safetySectionEyebrow: "安全与上下文",
-      safetySectionTitle: "审批与压缩",
+      apiKeyHelp: "只写保护：已保存的密钥永远不会传回浏览器。",
+      searchSectionEyebrow: "网页检索能力",
+      searchSectionTitle: "Web Search 工具配置",
+      searchEndpoint: "搜索 API Endpoint（可选）",
+      searchEndpointPlaceholder: "例如 https://api.tavily.com/search 或 SearXNG URL",
+      searchKeyEnv: "搜索密钥环境变量名",
+      searchKeyLabel: "搜索 API Key（可选，只写）",
+      agentSectionEyebrow: "人格与轮次",
+      agentSectionTitle: "Agent 行为与上下文预算",
+      personaLabel: "人设与全局指令（persona.md，可选，最多 4000 字）",
+      personaPlaceholder: "跨会话共享的助手语气、语言风格与核心原则…",
+      maxSteps: "单轮最大工具步数（1–200）",
+      compactSectionEyebrow: "压缩与长期记忆",
+      compactSectionTitle: "上下文压缩与记忆预算",
+      compactMsgs: "自动压缩消息阈值",
+      compactPct: "自动压缩上下文百分比",
+      keepRecentTools: "微压缩保留最近工具结果数",
+      memoryMemoryChars: "MEMORY.md 字符上限",
+      memoryUserChars: "USER.md 字符上限",
+      memoryMaxLines: "记忆文件最大行数",
+      safetySectionEyebrow: "安全策略与审查",
+      safetySectionTitle: "命令审批与规则表",
       approvalMode: "默认审批模式",
-      autoReviewer: "高危命令自动审查",
+      approvalTimeout: "审批等待超时（秒）",
+      autoReviewer: "高危命令自动审查（Auto Judge）",
       enabled: "开启",
       disabled: "关闭",
       reviewModel: "审查模型",
-      compactMsgs: "自动压缩消息阈值",
-      compactPct: "自动压缩上下文百分比",
-      maxSteps: "单轮最大步数",
-      personaLabel: "人设与全局指令（persona.md，可选，最多 4000 字）",
-      personaPlaceholder: "跨会话共享的助手语气与习惯约束…",
+      allowRulesLabel: "命令白名单前缀（每行一条）",
+      denyRulesLabel: "命令黑名单前缀（每行一条）",
+      rulesPlaceholder: "每行一条命令前缀，例如 git status",
+      sandboxEyebrow: "隔离与网络出口",
+      sandboxTitle: "沙箱执行边界",
+      sandboxNetwork: "允许沙箱命令直连网络",
+      sandboxNetworkDesc: "关闭时（默认推荐），子进程网络完全隔离或仅走受控 Egress 代理。",
+      egressAllowLabel: "Egress 允许域名（每行一条）",
+      egressDenyLabel: "Egress 拒绝域名（每行一条）",
+      channelsEyebrow: "消息网关",
+      channelsTitle: "IM 渠道集成",
+      channelsRestartBadge: "部分渠道变更需重启 daemon 生效",
+      feishuTitle: "飞书 / Lark 机器人",
+      feishuEnabled: "启用飞书适配器",
+      feishuAppId: "App ID",
+      feishuSecretLabel: "App Secret（只写）",
+      feishuDomain: "开放平台域名",
+      feishuDomainOptions: [
+        { value: "https://open.feishu.cn", label: "飞书中国区 (open.feishu.cn)" },
+        { value: "https://open.larksuite.com", label: "Lark 国际版 (open.larksuite.com)" },
+      ],
+      feishuMentionOnly: "群聊仅 @ 机器人时触发",
+      feishuStreaming: "启用消息卡片流式更新",
+      feishuTypingReaction: "收到消息立即贴敲键盘表情",
+      telegramTitle: "Telegram 机器人",
+      telegramEnabled: "启用 Telegram 适配器",
+      telegramTokenLabel: "Bot Token（只写）",
+      telegramApiBase: "Bot API 地址",
+      telegramMentionOnly: "群聊仅 @ 机器人时触发",
+      telegramStreaming: "启用草稿流式推送",
+      telegramReactionOnReceive: "收到消息立即回应 Reaction",
+      telegramReactionEmoji: "处理中 Reaction 表情",
       saving: "保存中…",
-      save: "保存设置",
+      save: "保存当前设置",
       modeOptions: {
         auto: "auto（沙箱自动执行，高危需审核）",
         default: "default（交互弹窗确认）",
-        dont_ask: "dont_ask（无人值守拒绝高危操作）",
+        dont_ask: "dont_ask（无人值守拒绝高危）",
         bypass: "bypass（免确认放行）",
       },
     },
@@ -397,6 +610,9 @@ export const DICT: Record<LangMode, Messages> = {
       recentSessions: "Recent",
       noSessions: "No matching sessions",
       untitledSession: "Untitled session",
+      deleteChat: "Delete conversation",
+      confirmDelete: "Delete",
+      cancelDelete: "Cancel",
       nav: {
         chat: "Chat",
         skills: "Skills",
@@ -408,6 +624,7 @@ export const DICT: Record<LangMode, Messages> = {
       devMode: "Local Dev",
       accessMode: "Access",
       settingsItem: "Settings & Model",
+      wizardItem: "Setup Wizard",
       themeLabel: "Theme",
       themes: {
         system: "System",
@@ -427,6 +644,10 @@ export const DICT: Record<LangMode, Messages> = {
     banners: {
       insecureDev:
         "Local loopback dev mode (FEILIAN_WEB_INSECURE=1) — Cloudflare Access JWT checks are bypassed on localhost only.",
+      firstRunSetupTitle: "Welcome to Feilian — no model API key saved yet",
+      firstRunSetupDesc:
+        "Launch the 4-step Setup Wizard to configure your provider, persona, safety sandbox, and IM bots.",
+      openWizardBtn: "Open Setup Wizard",
     },
     chat: {
       activeSession: "Active session",
@@ -438,13 +659,18 @@ export const DICT: Record<LangMode, Messages> = {
       send: "Send",
       steer: "Steer",
       stop: "Stop",
-      compact: "Compact",
       modePrefix: "Mode",
       modes: {
-        auto: "auto",
-        default: "default",
-        dont_ask: "dont_ask",
-        bypass: "bypass",
+        auto: "auto · Safe Auto",
+        default: "default · Ask First",
+        dont_ask: "dont_ask · Unattended",
+        bypass: "bypass · No Prompts",
+      },
+      modeDescriptions: {
+        auto: "Auto-approve safe workspace ops; review risky or external actions",
+        default: "Prompt interactively for mutations and shell commands",
+        dont_ask: "Allow allowlisted prefixes only; fail closed otherwise",
+        bypass: "Skip approval prompts (isolated testing environments only)",
       },
       approvalTitle: "Approval requested",
       allow: "Allow",
@@ -502,30 +728,141 @@ export const DICT: Record<LangMode, Messages> = {
     settings: {
       eyebrow: "Daemon configuration",
       title: "Settings",
-      lede: "Persisted via daemon RPC into config.toml and keyring / secrets.env. API keys are write-only.",
+      lede: "Persisted via daemon RPC into config.toml, keyring / secrets.env, and persona.md. All secrets are write-only.",
       backToChat: "Back to chat",
-      savedNotice: "Settings saved. Keys and parameters apply on the next turn.",
+      savedNotice: "Settings saved. Model config, keys, approvals, and persona apply immediately on the next turn.",
+      restartHint: "IM channel credentials and egress allowlist changes take effect on daemon restart.",
+      tabs: {
+        wizard: "Setup Wizard",
+        model: "Model & Search",
+        agent: "Agent & Memory",
+        safety: "Safety & Sandbox",
+        channels: "Channels",
+      },
+      wizard: {
+        eyebrow: "Guided onboarding",
+        title: "Feilian Setup Wizard",
+        lede: "Configure your inference provider, persona, safety sandbox, and messaging bots in four focused steps.",
+        stepLabels: ["1. Provider & Key", "2. Persona & Limits", "3. Safety & Search", "4. Channels & Apply"],
+        next: "Next →",
+        prev: "← Back",
+        finishAndApply: "Apply Configuration",
+        skipSetup: "Skip wizard",
+        step1Title: "Pick an inference provider and store your API key",
+        step1Hint: "Select a preset to fill wire format, endpoint, and recommended model, or customize any OpenAI/Anthropic compatible server.",
+        step2Title: "Define assistant persona (persona.md) and turn limits",
+        step2Hint: "Choose a ready-made persona template or author custom cross-session instructions.",
+        step3Title: "Configure approval defaults, sandbox networking & web search",
+        step3Hint: "Direct sandbox networking stays off by default to prevent exfiltration; configure optional web search credentials here.",
+        step4Title: "Optional Feishu / Telegram integration & review summary",
+        step4Hint: "Connect Feishu long-connection cards or Telegram bot polling (with instant 👀 receipt reaction).",
+        personaPresets: [
+          {
+            id: "concise-en",
+            label: "Pragmatic Engineer (Recommended)",
+            desc: "Concise, evidence-first coding and verification",
+            prompt:
+              "Inspect code and configs before editing, keep replies concise, and report exact commands run and observed verification results.",
+          },
+          {
+            id: "reviewer",
+            label: "Strict Reviewer",
+            desc: "Prioritizes edge cases, security boundaries, and invariants",
+            prompt:
+              "Audit assumptions, failure modes, and security boundaries carefully; call out unverified paths rather than guessing.",
+          },
+          {
+            id: "daily-assistant",
+            label: "Personal Assistant",
+            desc: "Clear task planning across IM and Web sessions",
+            prompt:
+              "Keep a helpful, structured style, turn multi-part goals into clear checklists, and remember stable user preferences.",
+          },
+        ],
+        summaryProvider: "Provider",
+        summaryModel: "Model & Wire",
+        summaryApproval: "Approval & Sandbox",
+        summarySearch: "Web Search",
+        summaryChannels: "Messaging Channels",
+        configured: "Configured",
+        notConfigured: "Not set",
+      },
       modelSectionEyebrow: "Model & Credentials",
-      modelSectionTitle: "Provider",
+      modelSectionTitle: "Inference Endpoint",
       provider: "Provider",
+      wireKind: "Wire Protocol",
+      wireOptions: {
+        chat_completions: "Chat Completions (DeepSeek / OpenRouter / compatible)",
+        responses: "OpenAI Responses API",
+        anthropic_messages: "Anthropic Messages API",
+      },
       baseUrl: "Base URL",
       defaultModel: "Default Model",
+      contextWindow: "Context Window (tokens)",
+      apiKeyEnv: "Key Env Variable",
       apiKeyLabel: (envKey) => `API Key (${envKey})`,
       apiKeySavedPlaceholder: (last4) => `Saved (••••${last4}) — leave blank to keep`,
       apiKeyEmptyPlaceholder: "Paste new API key",
       apiKeyHelp: "Write-only: saved secrets are never sent back to the browser.",
-      safetySectionEyebrow: "Safety & Context",
-      safetySectionTitle: "Approvals & Compaction",
+      searchSectionEyebrow: "Web Search Tool",
+      searchSectionTitle: "Search Endpoint & Key",
+      searchEndpoint: "Search Endpoint URL (optional)",
+      searchEndpointPlaceholder: "e.g. https://api.tavily.com/search or SearXNG URL",
+      searchKeyEnv: "Search Key Env Variable",
+      searchKeyLabel: "Search API Key (optional, write-only)",
+      agentSectionEyebrow: "Identity & Turn Budget",
+      agentSectionTitle: "Persona & Execution",
+      personaLabel: "Persona (persona.md, optional, max 4000 chars)",
+      personaPlaceholder: "Custom tone or instructions shared across sessions...",
+      maxSteps: "Max Steps Per Turn (1–200)",
+      compactSectionEyebrow: "Compaction & Memory",
+      compactSectionTitle: "Context & Memory Budgets",
+      compactMsgs: "Compaction Trigger Messages",
+      compactPct: "Compaction Context %",
+      keepRecentTools: "Microcompact Keep Recent Tool Results",
+      memoryMemoryChars: "MEMORY.md Char Budget",
+      memoryUserChars: "USER.md Char Budget",
+      memoryMaxLines: "Memory Entrypoint Max Lines",
+      safetySectionEyebrow: "Guardrails",
+      safetySectionTitle: "Approvals & Prefix Rules",
       approvalMode: "Default Approval Mode",
-      autoReviewer: "Auto Reviewer",
+      approvalTimeout: "Approval Timeout (seconds)",
+      autoReviewer: "Auto Reviewer (Judge)",
       enabled: "Enabled",
       disabled: "Disabled",
       reviewModel: "Review Model",
-      compactMsgs: "Compaction Trigger Messages",
-      compactPct: "Compaction Context %",
-      maxSteps: "Max Steps Per Turn",
-      personaLabel: "Persona (persona.md, optional, max 4000 chars)",
-      personaPlaceholder: "Custom tone or instructions shared across sessions...",
+      allowRulesLabel: "Allowed Command Prefixes (one per line)",
+      denyRulesLabel: "Denied Command Prefixes (one per line)",
+      rulesPlaceholder: "One command prefix per line, e.g. git status",
+      sandboxEyebrow: "Isolation",
+      sandboxTitle: "Sandbox & Network Egress",
+      sandboxNetwork: "Allow host network inside sandboxed commands",
+      sandboxNetworkDesc: "Off by default: child commands run isolated or behind the egress allowlist proxy.",
+      egressAllowLabel: "Egress Allowed Domains (one per line)",
+      egressDenyLabel: "Egress Denied Domains (one per line)",
+      channelsEyebrow: "Messaging Gateway",
+      channelsTitle: "IM Channels",
+      channelsRestartBadge: "IM changes require daemon restart",
+      feishuTitle: "Feishu / Lark Bot",
+      feishuEnabled: "Enable Feishu adapter",
+      feishuAppId: "App ID",
+      feishuSecretLabel: "App Secret (write-only)",
+      feishuDomain: "Open Platform Domain",
+      feishuDomainOptions: [
+        { value: "https://open.feishu.cn", label: "Feishu China (open.feishu.cn)" },
+        { value: "https://open.larksuite.com", label: "Lark Global (open.larksuite.com)" },
+      ],
+      feishuMentionOnly: "Group chats require @mention",
+      feishuStreaming: "Enable streaming card updates",
+      feishuTypingReaction: "Add typing reaction when message arrives",
+      telegramTitle: "Telegram Bot",
+      telegramEnabled: "Enable Telegram adapter",
+      telegramTokenLabel: "Bot Token (write-only)",
+      telegramApiBase: "Bot API Base URL",
+      telegramMentionOnly: "Group chats require @mention",
+      telegramStreaming: "Enable streaming draft updates",
+      telegramReactionOnReceive: "Add receipt reaction immediately",
+      telegramReactionEmoji: "Processing reaction emoji",
       saving: "Saving…",
       save: "Save settings",
       modeOptions: {

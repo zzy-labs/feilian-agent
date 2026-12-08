@@ -279,6 +279,22 @@ impl Client {
         }
     }
 
+    /// Permanently delete a session and its stored transcript.
+    pub async fn delete_session(&mut self, session_id: &str) -> Result<String> {
+        match self
+            .call(Request::SessionDelete {
+                session_id: session_id.to_owned(),
+            })
+            .await?
+        {
+            Response::SessionDeleted { session_id } => Ok(session_id),
+            Response::Error { message } => Err(ClientError::Daemon(message)),
+            other => Err(ClientError::Daemon(format!(
+                "unexpected response: {other:?}"
+            ))),
+        }
+    }
+
     /// Replay persisted events from `from_seq` (inclusive).
     pub async fn events_since(
         &mut self,
@@ -445,7 +461,7 @@ impl Client {
 
     pub async fn settings_get(&mut self) -> Result<WebSettingsView> {
         match self.call(Request::SettingsGet).await? {
-            Response::Settings { settings } => Ok(settings),
+            Response::Settings { settings } => Ok(*settings),
             Response::Error { message } => Err(ClientError::Daemon(message)),
             other => Err(ClientError::Daemon(format!(
                 "unexpected response: {other:?}"
@@ -454,8 +470,13 @@ impl Client {
     }
 
     pub async fn settings_update(&mut self, update: WebSettingsUpdate) -> Result<WebSettingsView> {
-        match self.call(Request::SettingsUpdate { update }).await? {
-            Response::Settings { settings } => Ok(settings),
+        match self
+            .call(Request::SettingsUpdate {
+                update: Box::new(update),
+            })
+            .await?
+        {
+            Response::Settings { settings } => Ok(*settings),
             Response::Error { message } => Err(ClientError::Daemon(message)),
             other => Err(ClientError::Daemon(format!(
                 "unexpected response: {other:?}"

@@ -4,7 +4,7 @@ import { Sidebar } from "./components/Sidebar";
 import { DICT } from "./i18n";
 import { ChatPage } from "./pages/ChatPage";
 import { MemoryPage } from "./pages/MemoryPage";
-import { SettingsPage } from "./pages/SettingsPage";
+import { SettingsPage, type SettingsCategory } from "./pages/SettingsPage";
 import { SkillsPage } from "./pages/SkillsPage";
 import { TasksPage } from "./pages/TasksPage";
 import type { BootstrapInfo, LangMode, RouteTab, SessionInfo, ThemeMode } from "./types";
@@ -63,6 +63,9 @@ export function App() {
   const [lang, setLang] = useState<LangMode>(readStoredLang);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [requestedSettingsSection, setRequestedSettingsSection] =
+    useState<SettingsCategory | null>(null);
+  const [needsFirstSetup, setNeedsFirstSetup] = useState(false);
 
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -124,6 +127,12 @@ export function App() {
         setBootstrap(boot);
         setStatusError(null);
         void refreshSessions(true);
+        void client
+          .getSettings()
+          .then((s) => {
+            setNeedsFirstSetup(!s.api_key_present);
+          })
+          .catch(() => {});
       })
       .catch((err) => {
         setStatusError(err instanceof Error ? err.message : String(err));
@@ -141,6 +150,11 @@ export function App() {
     if (window.location.pathname !== nextPath) {
       window.history.pushState({}, "", nextPath);
     }
+  }
+
+  function openWizard() {
+    setRequestedSettingsSection("wizard");
+    navigate("settings");
   }
 
   function handleSetTheme(next: ThemeMode) {
@@ -184,6 +198,28 @@ export function App() {
     navigate("chat");
   }
 
+  async function handleDeleteSession(id: string) {
+    try {
+      await client.deleteSession(id);
+      const remaining = sessions.filter((s) => s.id !== id);
+      if (remaining.length > 0) {
+        setSessions(remaining);
+        if (activeSessionIdRef.current === id) {
+          setActiveSessionId(remaining[0].id);
+        }
+      } else {
+        const created = await client.createSession(
+          lang === "zh" ? "新对话" : "New chat",
+          ".",
+        );
+        setSessions([created]);
+        setActiveSessionId(created.id);
+      }
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
 
   return (
@@ -210,8 +246,10 @@ export function App() {
         onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
         onCloseMobile={() => setMobileSidebarOpen(false)}
         onNavigate={navigate}
+        onOpenWizard={openWizard}
         onNewChat={() => void handleNewChat()}
         onSelectSession={handleSelectSession}
+        onDeleteSession={handleDeleteSession}
         onSetTheme={handleSetTheme}
         onSetLang={handleSetLang}
       />
@@ -258,6 +296,20 @@ export function App() {
           </div>
         )}
 
+        {needsFirstSetup && tab === "chat" && (
+          <div className="setup-callout">
+            <div>
+              <strong>{t.banners.firstRunSetupTitle}</strong>
+              <span style={{ color: "var(--text-secondary)", marginLeft: 8 }}>
+                {t.banners.firstRunSetupDesc}
+              </span>
+            </div>
+            <button type="button" className="btn btn--primary btn--pill" onClick={openWizard}>
+              {t.banners.openWizardBtn} →
+            </button>
+          </div>
+        )}
+
         {statusError && wsStatus !== "connected" && (
           <div className="banner banner--err" style={{ margin: "10px 16px 0" }}>
             {t.status.connectionIssue} ({statusError})
@@ -278,7 +330,14 @@ export function App() {
 
         {tab === "settings" && (
           <div className="tab-panel is-active">
-            <SettingsPage client={client} t={t} onBackToChat={() => navigate("chat")} />
+            <SettingsPage
+              client={client}
+              t={t}
+              requestedSection={requestedSettingsSection}
+              onConsumedSection={() => setRequestedSettingsSection(null)}
+              onBackToChat={() => navigate("chat")}
+              onSettingsSynced={(s) => setNeedsFirstSetup(!s.api_key_present)}
+            />
           </div>
         )}
         {tab === "skills" && (

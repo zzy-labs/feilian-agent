@@ -251,6 +251,23 @@ pub async fn run() -> Result<()> {
 
 type DoneMessage = std::result::Result<(Client, TurnSummary), feilian_client::ClientError>;
 
+fn strip_system_reminders(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find("<system-reminder>") {
+        out.push_str(&rest[..start]);
+        let after_start = &rest[start + "<system-reminder>".len()..];
+        if let Some(end) = after_start.find("</system-reminder>") {
+            rest = &after_start[end + "</system-reminder>".len()..];
+        } else {
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out.trim().to_owned()
+}
+
 /// Turn stored message bodies back into transcript entries.
 ///
 /// The bodies are the JSON form of the provider's message model. Parsing them
@@ -269,7 +286,12 @@ fn entries_from_messages(messages: &[StoredMessage]) -> Vec<Entry> {
             .unwrap_or_default();
 
         match message.role.as_str() {
-            "user" => entries.push(Entry::User(text.to_owned())),
+            "user" => {
+                let visible = strip_system_reminders(text);
+                if !visible.is_empty() {
+                    entries.push(Entry::User(visible));
+                }
+            }
             "assistant" if !text.is_empty() => {
                 entries.push(Entry::Assistant(text.to_owned()));
             }

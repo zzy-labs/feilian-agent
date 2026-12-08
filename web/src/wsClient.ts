@@ -268,6 +268,14 @@ export class FeilianWsClient {
     return resp.session;
   }
 
+  public async deleteSession(sessionId: string): Promise<string> {
+    const resp = await this.call<Extract<ProtocolResponse, { type: "session_deleted" }>>(
+      { method: "session_delete", session_id: sessionId },
+      ["session_deleted"],
+    );
+    return resp.session_id;
+  }
+
   public async sessionMessages(sessionId: string): Promise<StoredMessage[]> {
     const resp = await this.call<Extract<ProtocolResponse, { type: "messages" }>>(
       { method: "session_messages", session_id: sessionId },

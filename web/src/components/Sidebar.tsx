@@ -10,6 +10,8 @@ import {
   IconSidebar,
   IconSkills,
   IconTasks,
+  IconTrash,
+  IconWand,
 } from "./Icons";
 
 interface SidebarProps {
@@ -26,8 +28,10 @@ interface SidebarProps {
   onToggleCollapse: () => void;
   onCloseMobile: () => void;
   onNavigate: (tab: RouteTab) => void;
+  onOpenWizard: () => void;
   onNewChat: () => void;
   onSelectSession: (id: string) => void;
+  onDeleteSession: (id: string) => Promise<void>;
   onSetTheme: (mode: ThemeMode) => void;
   onSetLang: (lang: LangMode) => void;
 }
@@ -65,14 +69,18 @@ export function Sidebar({
   onToggleCollapse,
   onCloseMobile,
   onNavigate,
+  onOpenWizard,
   onNewChat,
   onSelectSession,
+  onDeleteSession,
   onSetTheme,
   onSetLang,
 }: SidebarProps) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [filter, setFilter] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const menuWrapRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -110,6 +118,16 @@ export function Sidebar({
   const userEmail = bootstrap?.email || "feilian";
   const initial = userEmail.trim().charAt(0).toUpperCase() || "F";
 
+  async function handleConfirmDelete(id: string) {
+    setDeletingId(id);
+    try {
+      await onDeleteSession(id);
+      setConfirmDeleteId(null);
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
   return (
     <aside
       className={`sidebar-island ${collapsed ? "is-collapsed" : ""} ${
@@ -117,7 +135,6 @@ export function Sidebar({
       }`}
       aria-label={t.sidebar.navSection}
     >
-      {/* Top Product Identity + Search / Collapse Controls */}
       <div className="sidebar-top">
         <button
           type="button"
@@ -167,7 +184,6 @@ export function Sidebar({
         </div>
       </div>
 
-      {/* Primary Action + Features Navigation */}
       <div className="sidebar-actions">
         <button
           type="button"
@@ -231,7 +247,6 @@ export function Sidebar({
         </nav>
       </div>
 
-      {/* Recent Conversations List (Independently Scrollable) */}
       <div className="sidebar-section-label">{t.sidebar.recentSessions}</div>
       <div className="session-list">
         {filteredSessions.length === 0 && (
@@ -239,24 +254,72 @@ export function Sidebar({
         )}
         {filteredSessions.map((s) => {
           const selected = activeTab === "chat" && s.id === activeSessionId;
+          const confirming = confirmDeleteId === s.id;
+          const isDeleting = deletingId === s.id;
           return (
-            <button
+            <div
               key={s.id}
-              type="button"
-              className={`session-item ${selected ? "is-active" : ""}`}
-              onClick={() => {
-                onSelectSession(s.id);
-                onCloseMobile();
-              }}
+              className={`session-row ${selected ? "is-active" : ""}`}
             >
-              <span className="session-item__title">{s.title || t.sidebar.untitledSession}</span>
-              <span className="session-item__meta">{formatRelativeAge(s.updated_at, t)}</span>
-            </button>
+              {confirming ? (
+                <div className="session-row__confirm">
+                  <span className="session-item__title" style={{ flex: 1 }}>
+                    {s.title || t.sidebar.untitledSession}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn--pill btn--danger session-mini-btn"
+                    disabled={isDeleting}
+                    onClick={() => void handleConfirmDelete(s.id)}
+                  >
+                    {t.sidebar.confirmDelete}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--pill session-mini-btn"
+                    disabled={isDeleting}
+                    onClick={() => setConfirmDeleteId(null)}
+                  >
+                    {t.sidebar.cancelDelete}
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="session-row__main"
+                    onClick={() => {
+                      setConfirmDeleteId(null);
+                      onSelectSession(s.id);
+                      onCloseMobile();
+                    }}
+                  >
+                    <span className="session-item__title">
+                      {s.title || t.sidebar.untitledSession}
+                    </span>
+                    <span className="session-item__meta">
+                      {formatRelativeAge(s.updated_at, t)}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="session-row__delete"
+                    aria-label={t.sidebar.deleteChat}
+                    title={t.sidebar.deleteChat}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setConfirmDeleteId(s.id);
+                    }}
+                  >
+                    <IconTrash size={14} />
+                  </button>
+                </>
+              )}
+            </div>
           );
         })}
       </div>
 
-      {/* Bottom User Card + Settings / Preferences Popover */}
       <div className="sidebar-user-wrap" ref={menuWrapRef}>
         {menuOpen && (
           <div className="user-popover" role="dialog" aria-label={t.sidebar.userMenu}>
@@ -285,6 +348,19 @@ export function Sidebar({
             >
               <IconSettings size={15} />
               <span>{t.sidebar.settingsItem}</span>
+            </button>
+
+            <button
+              type="button"
+              className="user-popover__item"
+              onClick={() => {
+                setMenuOpen(false);
+                onOpenWizard();
+                onCloseMobile();
+              }}
+            >
+              <IconWand size={15} />
+              <span>{t.sidebar.wizardItem}</span>
             </button>
 
             <div className="user-popover__group">
@@ -340,9 +416,7 @@ export function Sidebar({
               <span>{bootstrap?.insecure ? t.sidebar.devMode : t.sidebar.accessMode}</span>
             </span>
           </span>
-          <span className="user-trigger__pill">
-            {t.sidebar.nav.settings}
-          </span>
+          <span className="user-trigger__pill">{t.sidebar.nav.settings}</span>
         </button>
       </div>
     </aside>

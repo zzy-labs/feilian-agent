@@ -587,14 +587,14 @@ async fn manage_rpc_updates_settings_skills_and_memory_with_hot_reload() {
     };
 
     let updated = rpc(Request::SettingsUpdate {
-        update: WebSettingsUpdate {
+        update: Box::new(WebSettingsUpdate {
             provider: Some("deepseek".to_owned()),
             model: Some("deepseek-reasoner".to_owned()),
             api_key: Some("sk-live-secret-9876".to_owned()),
             approval_mode: Some("default".to_owned()),
             max_steps: Some(42),
             ..WebSettingsUpdate::default()
-        },
+        }),
     })
     .await;
     let Response::Settings { settings } = updated else {

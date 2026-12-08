@@ -208,6 +208,20 @@ impl Store {
         Ok(())
     }
 
+    /// Permanently delete a session along with its messages, FTS5 search index
+    /// rows, tool calls, events, plans, compactions, and IM bindings.
+    pub fn delete_session(&self, id: &str) -> Result<()> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM messages_fts WHERE session_id = ?1", [id])?;
+        let changed = tx.execute("DELETE FROM sessions WHERE id = ?1", [id])?;
+        if changed == 0 {
+            return Err(StoreError::SessionNotFound(id.to_owned()));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Append a message and its search row in one transaction, returning the
     /// sequence number clients use for ordering and replay.
     pub fn append_message(&self, session_id: &str, role: &str, content: &str) -> Result<i64> {
@@ -601,6 +615,45 @@ mod tests {
 
         assert_eq!(store.messages(&session.id).expect("messages").len(), 1);
         assert!(store.session(&session.id).expect("query").is_some());
+    }
+
+    #[test]
+    fn delete_session_cleans_messages_fts_and_persists() {
+        let dir = tempdir::TempDir::new("feilian-store-delete");
+        let path = dir.path().join("state.db");
+        let session_id = {
+            let store = Store::open(&path).expect("open store");
+            let session = new_session(&store, "ephemeral");
+            store
+                .append_message(&session.id, "user", "unique_token_to_remove")
+                .expect("append");
+            store
+                .append_event(&session.id, r#"{"event":"turn_started","session_id":"x"}"#)
+                .expect("event");
+            assert_eq!(
+                store
+                    .search("unique_token_to_remove", 10)
+                    .expect("search")
+                    .len(),
+                1
+            );
+            store.delete_session(&session.id).expect("delete");
+            assert!(matches!(
+                store.delete_session(&session.id),
+                Err(StoreError::SessionNotFound(_))
+            ));
+            session.id
+        };
+
+        let reopened = Store::open(&path).expect("reopen");
+        assert!(reopened.session(&session_id).expect("session").is_none());
+        assert!(reopened.messages(&session_id).expect("messages").is_empty());
+        assert!(
+            reopened
+                .search("unique_token_to_remove", 10)
+                .expect("search")
+                .is_empty()
+        );
     }
 
     /// AGENTS.md requires persistence changes to prove state survives a restart.
