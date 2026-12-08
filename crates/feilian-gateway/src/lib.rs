@@ -208,6 +208,12 @@ impl Gateway {
     }
 
     /// Record the egress proxy so turns can route through it.
+    /// Allow the daemon to name sessions from their first exchange.
+    pub fn with_auto_title(mut self, enabled: bool) -> Self {
+        self.auto_title = enabled;
+        self
+    }
+
     pub fn with_egress(mut self, egress: Option<feilian_exec::EgressProxy>) -> Self {
         self.egress = egress;
         self

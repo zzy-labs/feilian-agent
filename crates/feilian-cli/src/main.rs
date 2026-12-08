@@ -248,8 +248,14 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     };
     let (allow, deny) = feilian_config::sandbox_egress(&home);
     let egress = feilian_gateway::Gateway::start_egress(&home, allow, deny).await?;
-    let gateway =
-        Arc::new(feilian_gateway::Gateway::new(store, model, cwd.clone()).with_egress(egress));
+    let gateway = Arc::new(
+        feilian_gateway::Gateway::new(store, model, cwd.clone())
+            .with_egress(egress)
+            // Naming a conversation is a daemon behaviour, so it is switched on
+            // here rather than inside the gateway: a test harness must not fire
+            // background model calls it did not ask for.
+            .with_auto_title(feilian_config::auto_title(&home)),
+    );
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
 
     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
