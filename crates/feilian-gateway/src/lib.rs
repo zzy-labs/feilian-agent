@@ -141,6 +141,11 @@ struct BroadcastHub {
 pub struct Gateway {
     pub(crate) store: Arc<Store>,
     pub(crate) model: std::sync::RwLock<ModelConfig>,
+    /// Whether the daemon may name sessions from their first exchange.
+    ///
+    /// Off unless the CLI turns it on: a gateway built by a test must not fire
+    /// background model calls the test did not ask for.
+    pub(crate) auto_title: bool,
     pub(crate) workspace: PathBuf,
     next_conn_id: AtomicU64,
     hub: std::sync::Mutex<BroadcastHub>,
@@ -211,6 +216,7 @@ impl Gateway {
     pub fn new(store: Arc<Store>, model: ModelConfig, workspace: impl Into<PathBuf>) -> Self {
         let judge = approver::auto_review_judge(&model);
         Self {
+            auto_title: false,
             egress: None,
             store,
             model: std::sync::RwLock::new(model),
@@ -357,8 +363,10 @@ impl Gateway {
         match request {
             Request::Initialize { .. }
             | Request::SessionCreate { .. }
-            | Request::SessionList
+            | Request::SessionList { .. }
             | Request::SessionDelete { .. }
+            | Request::SessionPin { .. }
+            | Request::SessionArchive { .. }
             | Request::SessionRename { .. }
             | Request::SessionResume { .. }
             | Request::SessionMessages { .. }

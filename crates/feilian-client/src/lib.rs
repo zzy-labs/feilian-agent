@@ -112,7 +112,12 @@ impl Client {
     }
 
     pub async fn list_sessions(&mut self) -> Result<Vec<SessionInfo>> {
-        match self.call(Request::SessionList).await? {
+        match self
+            .call(Request::SessionList {
+                include_archived: false,
+            })
+            .await?
+        {
             Response::Sessions { sessions } => Ok(sessions),
             Response::Error { message } => Err(ClientError::Daemon(message)),
             other => Err(ClientError::Daemon(format!(

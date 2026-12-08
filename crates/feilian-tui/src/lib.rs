@@ -640,6 +640,8 @@ fn handle_turn_done(state: &mut AppState, result: DoneMessage, client_slot: &mut
 /// Apply one server event to the transcript.
 fn apply_event(state: &mut AppState, event: ServerEvent) {
     match event {
+        // Renames, pins and archives are sidebar concerns; the transcript is unchanged.
+        ServerEvent::SessionRenamed { .. } | ServerEvent::SessionUpdated { .. } => {}
         ServerEvent::TurnStarted { .. } => state.phase = Phase::Running,
         ServerEvent::TextDelta { text, .. } => state.push_delta(&text),
         ServerEvent::ToolStarted { name, .. } => state.push_status(format!("running {name}…")),

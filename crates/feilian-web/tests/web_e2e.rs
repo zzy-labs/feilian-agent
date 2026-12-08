@@ -374,7 +374,13 @@ async fn web_e2e_access_jwt_csrf_tui_session_join_and_mutations() {
         Response::Initialized { .. }
     ));
 
-    send_req(&mut ws_stream, Request::SessionList).await;
+    send_req(
+        &mut ws_stream,
+        Request::SessionList {
+            include_archived: false,
+        },
+    )
+    .await;
     let list_frame = ws_stream.next().await.expect("list").expect("msg");
     let Response::Sessions { sessions } =
         serde_json::from_str::<Response>(list_frame.to_text().expect("txt")).expect("resp")

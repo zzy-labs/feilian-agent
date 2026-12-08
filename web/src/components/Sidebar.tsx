@@ -32,6 +32,11 @@ interface SidebarProps {
   onNewChat: () => void;
   onSelectSession: (id: string) => void;
   onDeleteSession: (id: string) => Promise<void>;
+  onPinSession: (id: string, pinned: boolean) => Promise<void>;
+  onArchiveSession: (id: string, archived: boolean) => Promise<void>;
+  /** Whether the archive view is showing; drives the toggle's label. */
+  showArchived: boolean;
+  onToggleArchived: () => void;
   onSetTheme: (mode: ThemeMode) => void;
   onSetLang: (lang: LangMode) => void;
 }
@@ -73,6 +78,10 @@ export function Sidebar({
   onNewChat,
   onSelectSession,
   onDeleteSession,
+  onPinSession,
+  onArchiveSession,
+  showArchived,
+  onToggleArchived,
   onSetTheme,
   onSetLang,
 }: SidebarProps) {
@@ -247,7 +256,17 @@ export function Sidebar({
         </nav>
       </div>
 
-      <div className="sidebar-section-label">{t.sidebar.recentSessions}</div>
+      <div className="sidebar-section-label sidebar-section-label--with-action">
+        <span>{showArchived ? t.sidebar.archivedSessions : t.sidebar.recentSessions}</span>
+        <button
+          type="button"
+          className="sidebar-section-label__action"
+          onClick={onToggleArchived}
+          title={showArchived ? t.sidebar.showActive : t.sidebar.showArchived}
+        >
+          {showArchived ? t.sidebar.showActive : t.sidebar.showArchived}
+        </button>
+      </div>
       <div className="session-list">
         {filteredSessions.length === 0 && (
           <div className="session-empty">{t.sidebar.noSessions}</div>
@@ -295,24 +314,55 @@ export function Sidebar({
                     }}
                   >
                     <span className="session-item__title">
+                      {s.pinned && (
+                        <span className="session-row__pin" aria-hidden="true">
+                          📌
+                        </span>
+                      )}
                       {s.title || t.sidebar.untitledSession}
                     </span>
                     <span className="session-item__meta">
                       {formatRelativeAge(s.updated_at, t)}
                     </span>
                   </button>
-                  <button
-                    type="button"
-                    className="session-row__delete"
-                    aria-label={t.sidebar.deleteChat}
-                    title={t.sidebar.deleteChat}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setConfirmDeleteId(s.id);
-                    }}
-                  >
-                    <IconTrash size={14} />
-                  </button>
+                  <span className="session-row__actions">
+                    <button
+                      type="button"
+                      className="session-row__action"
+                      aria-label={s.pinned ? t.sidebar.unpin : t.sidebar.pin}
+                      title={s.pinned ? t.sidebar.unpin : t.sidebar.pin}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void onPinSession(s.id, !s.pinned);
+                      }}
+                    >
+                      {s.pinned ? "📌" : "📍"}
+                    </button>
+                    <button
+                      type="button"
+                      className="session-row__action"
+                      aria-label={s.archived ? t.sidebar.unarchive : t.sidebar.archive}
+                      title={s.archived ? t.sidebar.unarchive : t.sidebar.archive}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void onArchiveSession(s.id, !s.archived);
+                      }}
+                    >
+                      {s.archived ? "↩" : "🗄"}
+                    </button>
+                    <button
+                      type="button"
+                      className="session-row__delete"
+                      aria-label={t.sidebar.deleteChat}
+                      title={t.sidebar.deleteChat}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setConfirmDeleteId(s.id);
+                      }}
+                    >
+                      <IconTrash size={14} />
+                    </button>
+                  </span>
                 </>
               )}
             </div>

@@ -26,14 +26,40 @@ impl Gateway {
                 cwd,
                 interactive,
             } => self.create_session_rpc(title, cwd, interactive, writer)?,
-            Request::SessionList => {
+            Request::SessionList { include_archived } => {
                 let sessions = self
                     .store
-                    .list_sessions(50)?
+                    .list_sessions(50, include_archived)?
                     .iter()
                     .map(|session| to_info(session, self.is_running(&session.id)))
                     .collect();
                 write_json(writer, &Response::Sessions { sessions });
+            }
+            Request::SessionPin { session_id, pinned } => {
+                self.store.set_pinned(&session_id, pinned)?;
+                self.session_rpc_reply(&session_id, writer)?;
+                // A second client should see the pin without reloading the page.
+                self.publish(
+                    &session_id,
+                    &ServerEvent::SessionUpdated {
+                        session: self.session_info(&session_id)?,
+                    },
+                    None,
+                );
+            }
+            Request::SessionArchive {
+                session_id,
+                archived,
+            } => {
+                self.store.set_archived(&session_id, archived)?;
+                self.session_rpc_reply(&session_id, writer)?;
+                self.publish(
+                    &session_id,
+                    &ServerEvent::SessionUpdated {
+                        session: self.session_info(&session_id)?,
+                    },
+                    None,
+                );
             }
             Request::SessionDelete { session_id } => {
                 self.delete_session_rpc(&session_id, writer)?;
@@ -129,6 +155,16 @@ impl Gateway {
     }
 
     /// Reply with the session's current state, after a mutation.
+    /// The session row as clients see it, including live turn state.
+    pub(crate) fn session_info(&self, session_id: &str) -> Result<SessionInfo> {
+        match self.store.session(session_id)? {
+            Some(session) => Ok(to_info(&session, self.is_running(&session.id))),
+            None => Err(crate::GatewayError::Store(
+                feilian_store::StoreError::SessionNotFound(session_id.to_owned()),
+            )),
+        }
+    }
+
     fn session_rpc_reply(
         &self,
         session_id: &str,
@@ -444,6 +480,8 @@ fn to_info(session: &feilian_store::Session, running: bool) -> SessionInfo {
         title: session.title.clone(),
         cwd: session.cwd.clone(),
         updated_at: session.updated_at,
+        pinned: session.pinned_at.is_some(),
+        archived: session.archived,
         running,
     }
 }

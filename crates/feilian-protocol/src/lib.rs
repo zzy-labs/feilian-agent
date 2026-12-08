@@ -31,16 +31,19 @@ pub enum Request {
         #[serde(default)]
         interactive: Option<bool>,
     },
-    SessionList,
+    SessionList {
+        /// Archived sessions are hidden by default; the archive view asks for them.
+        #[serde(default)]
+        include_archived: bool,
+    },
     /// Permanently delete a session and its associated transcript/events.
-    SessionDelete {
-        session_id: String,
-    },
+    SessionDelete { session_id: String },
     /// Rename a session. A named session is never renamed automatically again.
-    SessionRename {
-        session_id: String,
-        title: String,
-    },
+    SessionRename { session_id: String, title: String },
+    /// Pin a session so it sorts first, or unpin it.
+    SessionPin { session_id: String, pinned: bool },
+    /// Hide a session from the default list without deleting it.
+    SessionArchive { session_id: String, archived: bool },
     SessionResume {
         session_id: String,
         /// Optional override on resume so daemon restarts preserve interactive status.
@@ -48,33 +51,20 @@ pub enum Request {
         interactive: Option<bool>,
     },
     /// Run one turn. Events stream back on the same connection while it runs.
-    TurnStart {
-        session_id: String,
-        prompt: String,
-    },
+    TurnStart { session_id: String, prompt: String },
     /// Messages of a session, oldest first. Used to rebuild a transcript after
     /// a restart; the event log only carries deltas.
-    SessionMessages {
-        session_id: String,
-    },
+    SessionMessages { session_id: String },
     /// Replay persisted events from `from_seq` (inclusive).
-    SessionEvents {
-        session_id: String,
-        from_seq: i64,
-    },
+    SessionEvents { session_id: String, from_seq: i64 },
     /// Answer a pending approval request. Sent on the control connection, since
     /// the turn connection is blocked waiting for this answer.
-    ApprovalRespond {
-        id: u64,
-        approved: bool,
-    },
+    ApprovalRespond { id: u64, approved: bool },
     /// Stop the turn currently running on this session.
     ///
     /// Sent on a second connection: the connection that started the turn is
     /// busy streaming it and cannot also carry this request.
-    TurnInterrupt {
-        session_id: String,
-    },
+    TurnInterrupt { session_id: String },
     /// Subscribe to live events for `session_id`, optionally replaying from `from_seq`.
     SessionSubscribe {
         session_id: String,
@@ -82,24 +72,13 @@ pub enum Request {
         from_seq: Option<i64>,
     },
     /// Queue user guidance onto an active turn so it injects after the current tool batch.
-    TurnSteer {
-        session_id: String,
-        prompt: String,
-    },
+    TurnSteer { session_id: String, prompt: String },
     /// Redirect an active turn immediately by cancelling the in-flight model call.
-    TurnRedirect {
-        session_id: String,
-        prompt: String,
-    },
+    TurnRedirect { session_id: String, prompt: String },
     /// Manually compact conversation history for a session.
-    SessionCompact {
-        session_id: String,
-    },
+    SessionCompact { session_id: String },
     /// Switch approval mode for a session (`default`, `auto`, `dont_ask`, `bypass`).
-    SessionModeSet {
-        session_id: String,
-        mode: String,
-    },
+    SessionModeSet { session_id: String, mode: String },
     /// Look up the active session bound to an IM conversation/thread scope.
     ImBindingGet {
         platform: String,
@@ -135,20 +114,13 @@ pub enum Request {
     /// Read effective non-secret settings (API keys are masked to last 4 chars).
     SettingsGet,
     /// Update persisted settings (and optional write-only API key) via the daemon.
-    SettingsUpdate {
-        update: Box<WebSettingsUpdate>,
-    },
+    SettingsUpdate { update: Box<WebSettingsUpdate> },
     /// List indexed skills (enabled and disabled).
     SkillsList,
     /// Fetch full body and supporting files of one skill.
-    SkillGet {
-        name: String,
-    },
+    SkillGet { name: String },
     /// Enable or disable an indexed skill.
-    SkillSetEnabled {
-        name: String,
-        enabled: bool,
-    },
+    SkillSetEnabled { name: String, enabled: bool },
     /// List bounded persistent memory entries across `user` and `memory` scopes.
     MemoryList,
     /// Write or update one memory entry (subject to threat scan and budgets).
@@ -158,10 +130,7 @@ pub enum Request {
         content: String,
     },
     /// Remove one memory entry and resync exported mirrors.
-    MemoryRemove {
-        scope: String,
-        key: String,
-    },
+    MemoryRemove { scope: String, key: String },
 }
 
 /// The answer to a [`Request`].
@@ -477,6 +446,12 @@ pub struct SessionInfo {
     pub title: String,
     pub cwd: String,
     pub updated_at: i64,
+    /// Pinned sessions sort before everything else.
+    #[serde(default)]
+    pub pinned: bool,
+    /// Where this session is archived; hidden from the default list.
+    #[serde(default)]
+    pub archived: bool,
     /// Whether a turn is running right now.
     ///
     /// The client needs this to offer "stop": a turn started from another surface (IM,
@@ -601,6 +576,18 @@ pub enum ServerEvent {
         /// text lands in the wrong transcript.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session_id: Option<String>,
+    },
+    /// The session's title changed, either because a human renamed it or because it
+    /// was generated from the conversation. Carries the final title so clients do not
+    /// have to refetch the session list.
+    SessionRenamed {
+        session_id: String,
+        title: String,
+    },
+    /// The session row changed in a way the sidebar shows: pinned, archived, renamed.
+    /// Carrying the whole row lets a client patch it in place and keep scroll position.
+    SessionUpdated {
+        session: SessionInfo,
     },
     /// The user stopped the turn before it finished.
     TurnCancelled {

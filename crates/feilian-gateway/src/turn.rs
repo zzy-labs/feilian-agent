@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use feilian_approval::Policy;
 use feilian_core::{Agent, TurnControl, TurnError, TurnEvent, TurnOutcome};
 use feilian_protocol::{Response, ServerEvent, TurnSummary};
-use feilian_provider::ModelClient;
+use feilian_provider::{LlmRequest, Message, ModelClient, Provider, ProviderEvent};
 use feilian_store::StoreError;
 use feilian_tools::{SubagentRunner, ToolRegistry};
 use tokio::sync::mpsc;
@@ -106,6 +106,16 @@ impl Gateway {
             .drive_turn(&agent, session_id, &effective_prompt, control, origin)
             .await;
         self.finalize_turn_outcome(session_id, outcome, writer, origin);
+
+        // Naming runs after the answer is delivered, on its own task: it is cosmetic, it
+        // must never delay or fail a turn, and it happens once per session.
+        let gateway = Arc::clone(self);
+        let session = session_id.to_owned();
+        let origin = origin.map(|(id, tx)| (id, tx.clone()));
+        tokio::spawn(async move {
+            gateway.maybe_title_session(&session, origin).await;
+        });
+
         Ok(())
     }
 
@@ -394,6 +404,151 @@ impl Gateway {
             rendered.push_section("memory", section.text(), false);
         }
     }
+}
+
+impl Gateway {
+    /// Name the session from its opening exchange, once.
+    ///
+    /// Rules taken from the reference implementation: generate from the first exchange
+    /// only, use a small/fast model, ask for JSON with one field, and never touch a title
+    /// a human chose. Failure is silent — a session without an automatic title is a
+    /// cosmetic gap, not an error worth surfacing.
+    async fn maybe_title_session(
+        self: &Arc<Self>,
+        session_id: &str,
+        origin: Option<(u64, mpsc::UnboundedSender<String>)>,
+    ) {
+        if !self.should_generate_title(session_id) {
+            return;
+        }
+        let Ok(messages) = self.store.messages(session_id) else {
+            return;
+        };
+        // The reference implementation feeds text blocks only, tail-sliced to 1,000
+        // characters. Tool traffic carries no topic, so it is skipped rather than
+        // truncated into the prompt.
+        let mut conversation = String::new();
+        for message in &messages {
+            let text: String = serde_json::from_str::<serde_json::Value>(&message.content)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("content")
+                        .and_then(|c| c.as_str())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| message.content.clone());
+            let text = text.trim();
+            if text.is_empty() {
+                continue;
+            }
+            conversation.push_str(&format!("{}: {}\n\n", message.role, text));
+        }
+        if conversation.len() > 1_000 {
+            let start = conversation
+                .char_indices()
+                .map(|(index, _)| index)
+                .find(|index| conversation.len() - index <= 1_000)
+                .unwrap_or(0);
+            conversation = conversation[start..].to_owned();
+        }
+
+        let Ok(model) = self.model.read().map(|model| model.clone()) else {
+            return;
+        };
+        let variant = feilian_prompts::Variant::for_provider(&model.provider);
+        let Ok(prompt) = feilian_prompts::session_title(&conversation, variant) else {
+            return;
+        };
+        let client = ModelClient::new(model.wire, &model.base_url, &model.api_key);
+        let request = LlmRequest {
+            model: model.model.clone(),
+            messages: vec![Message::User {
+                content: prompt.text(),
+            }],
+            temperature: Some(0.0),
+            // Enough for a short title plus whatever thinking a small model does first.
+            max_tokens: Some(128),
+            ..LlmRequest::default()
+        };
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        if client.stream(request, tx).await.is_err() {
+            return;
+        }
+        let mut reply = String::new();
+        while let Some(event) = rx.recv().await {
+            if let ProviderEvent::TextDelta(text) = event {
+                reply.push_str(&text);
+            }
+        }
+
+        let Some(title) = parse_title(&reply) else {
+            tracing::debug!(session_id, "title generation produced no usable title");
+            return;
+        };
+        if self
+            .store
+            .rename_session(session_id, &title, "auto")
+            .is_err()
+        {
+            return;
+        }
+        tracing::info!(session_id, title = %title, "session titled from its first exchange");
+        self.publish(
+            session_id,
+            &ServerEvent::SessionRenamed {
+                session_id: session_id.to_owned(),
+                title,
+            },
+            origin.as_ref().map(|(id, tx)| (*id, tx)),
+        );
+    }
+
+    /// Only the first exchange of a session that nobody has named yet.
+    fn should_generate_title(&self, session_id: &str) -> bool {
+        if !self.auto_title {
+            return false;
+        }
+        match self.store.session_title(session_id) {
+            Ok(Some((_, source))) if source == "default" => {}
+            _ => return false,
+        }
+        // "The first user turn" — not "two messages": a turn that used tools appends
+        // tool messages too, so counting exchanges by message count would have skipped
+        // the title on exactly the sessions worth naming.
+        self.store
+            .messages(session_id)
+            .map(|messages| {
+                let user_turns = messages
+                    .iter()
+                    .filter(|message| message.role == "user")
+                    .count();
+                user_turns == 1 && messages.len() >= 2
+            })
+            .unwrap_or(false)
+    }
+}
+
+/// Pull `{"title": "..."}` out of whatever the model said.
+///
+/// The prompt asks for bare JSON, but models wrap it in prose or fences. A title that
+/// fails these checks is dropped rather than guessed at: "Sure!" as a session name is
+/// worse than the placeholder it replaced.
+fn parse_title(reply: &str) -> Option<String> {
+    let start = reply.find('{')?;
+    let end = reply.rfind('}')?;
+    let slice = reply.get(start..=end)?;
+    let value: serde_json::Value = serde_json::from_str(slice).ok()?;
+    let title = value
+        .get("title")?
+        .as_str()?
+        .trim()
+        .trim_matches('"')
+        .trim();
+    if title.is_empty() || title.chars().count() > 80 {
+        return None;
+    }
+    Some(title.to_owned())
 }
 
 fn map_turn_event(session_id: &str, event: TurnEvent<'_>) -> ServerEvent {

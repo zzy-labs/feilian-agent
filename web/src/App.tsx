@@ -68,8 +68,11 @@ export function App() {
   const [needsFirstSetup, setNeedsFirstSetup] = useState(false);
 
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  // The archive view lists archived sessions instead of hiding them.
+  const [showArchived, setShowArchived] = useState(false);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const activeSessionIdRef = useRef<string | null>(null);
+  const showArchivedRef = useRef(false);
 
   useEffect(() => {
     activeSessionIdRef.current = activeSessionId;
@@ -95,7 +98,7 @@ export function App() {
   const refreshSessions = useCallback(
     async (pickFirstIfNone = false) => {
       try {
-        const list = await client.listSessions();
+        const list = await client.listSessions(showArchivedRef.current);
         setSessions(list);
         if (pickFirstIfNone && !activeSessionIdRef.current) {
           if (list.length > 0) {
@@ -193,6 +196,23 @@ export function App() {
     }
   }
 
+  async function handlePinSession(id: string, pinned: boolean) {
+    await client.pinSession(id, pinned);
+    await refreshSessions();
+  }
+
+  async function handleArchiveSession(id: string, archived: boolean) {
+    await client.archiveSession(id, archived);
+    await refreshSessions();
+  }
+
+  function handleToggleArchived() {
+    const next = !showArchived;
+    setShowArchived(next);
+    showArchivedRef.current = next;
+    void refreshSessions();
+  }
+
   function handleSelectSession(id: string) {
     setActiveSessionId(id);
     navigate("chat");
@@ -250,6 +270,10 @@ export function App() {
         onNewChat={() => void handleNewChat()}
         onSelectSession={handleSelectSession}
         onDeleteSession={handleDeleteSession}
+        onPinSession={handlePinSession}
+        onArchiveSession={handleArchiveSession}
+        showArchived={showArchived}
+        onToggleArchived={handleToggleArchived}
         onSetTheme={handleSetTheme}
         onSetLang={handleSetLang}
       />

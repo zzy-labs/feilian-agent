@@ -13,6 +13,13 @@ export interface Messages {
     recentSessions: string;
     noSessions: string;
     untitledSession: string;
+    pin: string;
+    unpin: string;
+    archive: string;
+    unarchive: string;
+    archivedSessions: string;
+    showArchived: string;
+    showActive: string;
     deleteChat: string;
     confirmDelete: string;
     cancelDelete: string;
@@ -275,6 +282,13 @@ export const DICT: Record<LangMode, Messages> = {
       recentSessions: "最近对话",
       noSessions: "暂无匹配的对话",
       untitledSession: "未命名对话",
+    pin: "钉住",
+    unpin: "取消钉住",
+    archive: "归档",
+    unarchive: "恢复",
+    archivedSessions: "已归档",
+    showArchived: "查看归档",
+    showActive: "返回最近",
       deleteChat: "删除对话",
       confirmDelete: "删除",
       cancelDelete: "取消",
@@ -612,6 +626,13 @@ export const DICT: Record<LangMode, Messages> = {
       recentSessions: "Recent",
       noSessions: "No matching sessions",
       untitledSession: "Untitled session",
+      pin: "Pin",
+      unpin: "Unpin",
+      archive: "Archive",
+      unarchive: "Restore",
+      archivedSessions: "Archived",
+      showArchived: "Show archived",
+      showActive: "Back to recent",
       deleteChat: "Delete conversation",
       confirmDelete: "Delete",
       cancelDelete: "Cancel",

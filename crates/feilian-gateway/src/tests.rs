@@ -114,7 +114,12 @@ async fn gateway_handles_initialize_session_crud_and_errors_over_uds() {
     assert_eq!(created.cwd, ws_a.display().to_string());
 
     write_half
-        .write_all(rpc(&Request::SessionList).as_bytes())
+        .write_all(
+            rpc(&Request::SessionList {
+                include_archived: false,
+            })
+            .as_bytes(),
+        )
         .await
         .expect("write");
     resp.clear();

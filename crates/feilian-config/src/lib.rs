@@ -174,6 +174,26 @@ pub struct EgressSection {
     pub deny: Vec<String>,
 }
 
+/// `[sessions]` — behaviour of the conversation list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionsSection {
+    /// Name a session from its first exchange. On by default: a sidebar of "New chat"
+    /// rows is unusable. Tests turn it off so a background model call cannot interfere
+    /// with the turn they are asserting on.
+    #[serde(default = "default_true")]
+    pub auto_title: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for SessionsSection {
+    fn default() -> Self {
+        Self { auto_title: true }
+    }
+}
+
 /// On-disk `config.toml` representation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct FileConfig {
@@ -199,6 +219,8 @@ pub struct FileConfig {
     pub im: ImSection,
     #[serde(default)]
     pub sandbox: SandboxSection,
+    #[serde(default)]
+    pub sessions: SessionsSection,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -344,6 +366,13 @@ pub fn sandbox_network(home: &std::path::Path) -> bool {
     load_file_config(home)
         .map(|cfg| cfg.sandbox.network)
         .unwrap_or(false)
+}
+
+/// Whether the daemon may name sessions automatically.
+pub fn auto_title(home: &std::path::Path) -> bool {
+    load_file_config(home)
+        .map(|config| config.sessions.auto_title)
+        .unwrap_or(true)
 }
 
 /// The configured egress allowlist, if any.

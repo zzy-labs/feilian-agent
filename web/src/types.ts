@@ -17,6 +17,8 @@ export interface SessionInfo {
   cwd: string;
   updated_at: number;
   running?: boolean;
+  pinned?: boolean;
+  archived?: boolean;
 }
 
 export interface StoredMessage {
@@ -173,6 +175,7 @@ export interface ToolCallEntry {
 
 export type ServerEvent =
   | { event: "turn_started"; session_id: string }
+  | { event: "session_renamed"; session_id: string; title: string }
   | { event: "text_delta"; text: string; session_id?: string }
   | { event: "tool_started"; name: string; call_id?: string; arguments?: string; session_id?: string }
   | { event: "tool_finished"; name: string; is_error: boolean; call_id?: string; output?: string; session_id?: string }

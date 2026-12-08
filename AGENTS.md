@@ -20,6 +20,7 @@ Codex is a reference for policy vocabulary and tool-shape, not a dependency (ADR
 - Toolchain rationale: `docs/toolchain.md`
 - Release process: `docs/releasing.md`
 - Security alignment and known gaps: `docs/security-alignment.md`
+- Session list, pinning, archive and projects: `docs/sessions.md`
 
 ## Invariants
 

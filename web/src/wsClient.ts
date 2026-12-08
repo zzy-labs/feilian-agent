@@ -244,9 +244,25 @@ export class FeilianWsClient {
     return this.rawCall<T>(payload, expectedTypes);
   }
 
-  public async listSessions(): Promise<SessionInfo[]> {
+  public async pinSession(sessionId: string, pinned: boolean): Promise<SessionInfo> {
+    const resp = await this.call<Extract<ProtocolResponse, { type: "session" }>>(
+      { method: "session_pin", session_id: sessionId, pinned },
+      ["session"],
+    );
+    return resp.session;
+  }
+
+  public async archiveSession(sessionId: string, archived: boolean): Promise<SessionInfo> {
+    const resp = await this.call<Extract<ProtocolResponse, { type: "session" }>>(
+      { method: "session_archive", session_id: sessionId, archived },
+      ["session"],
+    );
+    return resp.session;
+  }
+
+  public async listSessions(includeArchived = false): Promise<SessionInfo[]> {
     const resp = await this.call<Extract<ProtocolResponse, { type: "sessions" }>>(
-      { method: "session_list" },
+      { method: "session_list", include_archived: includeArchived },
       ["sessions"],
     );
     return resp.sessions;

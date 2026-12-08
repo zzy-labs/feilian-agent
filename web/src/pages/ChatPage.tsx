@@ -301,6 +301,12 @@ export function ChatPage({
 
     const curT = tRef.current;
     switch (ev.event) {
+      case "session_renamed": {
+        // Either the agent named the conversation from its first exchange, or another
+        // surface renamed it. Refresh the sidebar so every view agrees.
+        void onSessionsChanged();
+        break;
+      }
       case "turn_started": {
         const sid = (ev as { session_id: string }).session_id;
         if (sid !== activeIdRef.current) return;

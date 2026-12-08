@@ -64,7 +64,7 @@ mod tests {
                     parent_id: Some(c1.id),
                 })
                 .expect("c2");
-            assert_eq!(store.list_sessions(10).expect("roots").len(), 1);
+            assert_eq!(store.list_sessions(10, false).expect("roots").len(), 1);
             c2.id
         };
         let store = Store::open(&db).expect("reopen");

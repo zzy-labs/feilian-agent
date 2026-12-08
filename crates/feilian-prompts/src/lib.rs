@@ -211,6 +211,25 @@ pub fn reviewer(tool: &str, arguments: &str, variant: Variant) -> Result<Rendere
 /// The transcript itself is passed as messages, not interpolated into this
 /// template: stuffing a conversation into a string defeats the point of a
 /// message-based API and makes the size unpredictable.
+/// Prompt for naming a session from its opening exchange.
+///
+/// The wording is the reference implementation's (3-7 words, sentence case, JSON with a
+/// single `title` field, good and bad examples): a title generator is a classification
+/// problem, and those examples are what pin the expected shape down.
+pub fn session_title(conversation: &str, variant: Variant) -> Result<Rendered> {
+    let mut variables = HashMap::new();
+    variables.insert("conversation", conversation);
+
+    Ok(Rendered {
+        sections: vec![Section {
+            name: "session_title",
+            text: render(&load("session_title", variant)?, &variables)?,
+            cacheable: false,
+        }],
+        variant,
+    })
+}
+
 pub fn compaction(transcript: &str, variant: Variant) -> Result<Rendered> {
     let mut variables = HashMap::new();
     variables.insert("transcript", transcript);
@@ -466,6 +485,7 @@ fn embedded(name: &str, variant: Variant) -> Option<String> {
         ("memory", _) => include_str!("../prompts/memory.md"),
         ("skills", _) => include_str!("../prompts/skills.md"),
         ("persona", _) => include_str!("../prompts/persona.md"),
+        ("session_title", _) => include_str!("../prompts/session_title.md"),
         ("subagent-explore", _) => include_str!("../prompts/subagent-explore.md"),
         ("subagent-plan", _) => include_str!("../prompts/subagent-plan.md"),
         ("subagent-general", _) => include_str!("../prompts/subagent-general.md"),

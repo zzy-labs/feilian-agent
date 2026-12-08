@@ -32,6 +32,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (2, include_str!("../migrations/002_plans.sql")),
     (3, include_str!("../migrations/003_im_bindings.sql")),
     (4, include_str!("../migrations/004_session_titles.sql")),
+    (5, include_str!("../migrations/005_session_pin.sql")),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -59,6 +60,8 @@ pub struct Session {
     pub model: Option<String>,
     pub parent_id: Option<String>,
     pub archived: bool,
+    /// When this session was pinned, if it is. Newer pins sort first.
+    pub pinned_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -151,6 +154,7 @@ impl Store {
             model: new.model,
             parent_id: new.parent_id,
             archived: false,
+            pinned_at: None,
             created_at: now,
             updated_at: now,
         };
@@ -177,7 +181,7 @@ impl Store {
         let conn = self.conn()?;
         let session = conn
             .query_row(
-                "SELECT id, title, cwd, provider, model, parent_id, archived, created_at, updated_at
+                "SELECT id, title, cwd, provider, model, parent_id, archived, pinned_at, created_at, updated_at
                  FROM sessions WHERE id = ?1",
                 [id],
                 row_to_session,
@@ -187,26 +191,48 @@ impl Store {
     }
 
     /// Most recently updated root sessions first. Archived and child sessions are excluded.
-    pub fn list_sessions(&self, limit: u32) -> Result<Vec<Session>> {
+    pub fn list_sessions(&self, limit: u32, include_archived: bool) -> Result<Vec<Session>> {
         let conn = self.conn()?;
         let mut stmt = conn.prepare(
-            "SELECT id, title, cwd, provider, model, parent_id, archived, created_at, updated_at
-             FROM sessions WHERE archived = 0 AND parent_id IS NULL ORDER BY updated_at DESC LIMIT ?1",
+            "SELECT id, title, cwd, provider, model, parent_id, archived, pinned_at, created_at, updated_at
+             FROM sessions
+             WHERE (archived = 0 OR ?2) AND parent_id IS NULL
+             ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC, updated_at DESC
+             LIMIT ?1",
         )?;
-        let rows = stmt.query_map([limit], row_to_session)?;
+        let rows = stmt.query_map(params![limit, i64::from(include_archived)], row_to_session)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    pub fn archive_session(&self, id: &str) -> Result<()> {
+    /// Pin or unpin. Pinned sessions sort first, newest pin first.
+    pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<()> {
         let conn = self.conn()?;
+        let value: Option<i64> = pinned.then(now_ms);
         let changed = conn.execute(
-            "UPDATE sessions SET archived = 1, updated_at = ?1 WHERE id = ?2",
-            params![now_ms(), id],
+            "UPDATE sessions SET pinned_at = ?1 WHERE id = ?2",
+            params![value, id],
         )?;
         if changed == 0 {
             return Err(StoreError::SessionNotFound(id.to_owned()));
         }
         Ok(())
+    }
+
+    /// Archive or restore. Archiving hides a session without deleting a byte.
+    pub fn set_archived(&self, id: &str, archived: bool) -> Result<()> {
+        let conn = self.conn()?;
+        let changed = conn.execute(
+            "UPDATE sessions SET archived = ?1, updated_at = ?2 WHERE id = ?3",
+            params![i64::from(archived), now_ms(), id],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::SessionNotFound(id.to_owned()));
+        }
+        Ok(())
+    }
+
+    pub fn archive_session(&self, id: &str) -> Result<()> {
+        self.set_archived(id, true)
     }
 
     /// Permanently delete a session along with its messages, FTS5 search index
@@ -536,8 +562,9 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         model: row.get(4)?,
         parent_id: row.get(5)?,
         archived: row.get::<_, i64>(6)? != 0,
-        created_at: row.get(7)?,
-        updated_at: row.get(8)?,
+        pinned_at: row.get::<_, Option<i64>>(7)?,
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
     })
 }
 
@@ -589,9 +616,9 @@ mod tests {
         assert_eq!(fetched.provider.as_deref(), Some("openai"));
         assert!(!fetched.archived);
 
-        assert_eq!(store.list_sessions(10).expect("list").len(), 1);
+        assert_eq!(store.list_sessions(10, false).expect("list").len(), 1);
         store.archive_session(&created.id).expect("archive");
-        assert!(store.list_sessions(10).expect("list").is_empty());
+        assert!(store.list_sessions(10, false).expect("list").is_empty());
     }
 
     #[test]
