@@ -126,9 +126,9 @@ web/dist/       build output, embedded by feilian-web via include_dir
 
 ## Implementation notes & remaining items
 
-1. **SPA framework (resolved).** Implemented with **Vite + React + TypeScript** using the visual palette and soft rounded button hierarchy adapted from ToneCraft (`web/src/styles/theme.css`).
-2. **Diff viewer / curation history.** Memory curation history (before/after + restore) lands in M8; file browser / diff viewer remains deferred until needed.
-3. **Responsive layout.** Implemented across both desktop and narrow mobile viewports alongside Feishu and Telegram IM channels.
+1. **SPA framework (resolved).** Implemented with **Vite + React + TypeScript** using a viewport-locked two-island layout (left sidebar with product branding, feature navigation, scrollable recent sessions, and user popover for Settings/theme/language; right conversation/management island) with ToneCraft-inspired palette and soft rounded buttons (`web/src/styles/theme.css`).
+2. **Tool execution traces & localization.** Chat transcripts pair assistant `tool_calls` with `tool` outputs (and stream optional `call_id` / `arguments` / `output` metadata in `ServerEvent::ToolStarted` / `ToolFinished`) inside structured terminal/diff/IO cards, and support Simplified Chinese (`zh`) and English (`en`).
+3. **Curation history & responsive drawer.** Memory curation history (before/after + restore) lands in M8; mobile viewports collapse the sidebar island into a slide-over drawer.
 
 ## Not in scope
 

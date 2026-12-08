@@ -666,3 +666,89 @@ async fn manage_rpc_updates_settings_skills_and_memory_with_hot_reload() {
     let _ = server.await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn subscribe_at_tail_skips_history_and_reports_latest_seq() {
+    let dir = std::env::temp_dir().join(format!("feilian-gw-tail-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let socket = dir.join("feilian.sock");
+    let store = Arc::new(Store::open(dir.join("feilian.db")).expect("db"));
+    let session = store
+        .create_session(NewSession {
+            title: "tail".to_owned(),
+            cwd: dir.display().to_string(),
+            provider: None,
+            model: None,
+            parent_id: None,
+        })
+        .expect("session");
+    let gateway = Arc::new(Gateway::new(Arc::clone(&store), test_model(), &dir));
+    let (listener, _) = Gateway::bind(&socket).await.expect("bind");
+    let gw_clone = Arc::clone(&gateway);
+    let server = tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            let _ = gw_clone.handle(stream).await;
+        }
+    });
+
+    // Seed two persisted events before tail-subscribing.
+    gateway.publish(
+        &session.id,
+        &ServerEvent::TextDelta {
+            text: "first".to_owned(),
+        },
+        None,
+    );
+    gateway.publish(
+        &session.id,
+        &ServerEvent::ToolFinished {
+            name: "exec_command".to_owned(),
+            is_error: false,
+            call_id: Some("tc1".to_owned()),
+            output: Some("exit_code: 0".to_owned()),
+        },
+        None,
+    );
+
+    let stream = UnixStream::connect(&socket).await.expect("conn");
+    let (r, mut w) = stream.into_split();
+    let mut reader = BufReader::new(r);
+
+    let req = serde_json::to_string(&Request::SessionSubscribe {
+        session_id: session.id.clone(),
+        from_seq: Some(i64::MAX),
+    })
+    .expect("encode");
+    w.write_all(format!("{req}\n").as_bytes())
+        .await
+        .expect("write");
+
+    let mut line = String::new();
+    reader.read_line(&mut line).await.expect("read ack");
+    assert!(matches!(
+        serde_json::from_str::<Response>(line.trim()).expect("ack"),
+        Response::Subscribed { last_seq: 2, .. }
+    ));
+
+    // Only new live events published after subscribing arrive; old ones were skipped.
+    gateway.publish(
+        &session.id,
+        &ServerEvent::TextDelta {
+            text: "after".to_owned(),
+        },
+        None,
+    );
+    line.clear();
+    reader.read_line(&mut line).await.expect("read live");
+    assert_eq!(
+        serde_json::from_str::<ServerEvent>(line.trim()).expect("live"),
+        ServerEvent::TextDelta {
+            text: "after".to_owned()
+        }
+    );
+
+    drop(w);
+    let _ = server.await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

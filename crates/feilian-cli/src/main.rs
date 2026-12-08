@@ -349,8 +349,8 @@ async fn run_once(prompt: &str) -> Result<(), Box<dyn Error>> {
                     print!("{text}");
                     let _ = std::io::Write::flush(&mut std::io::stdout());
                 }
-                ServerEvent::ToolStarted { name } => eprintln!("\n[tool] {name}"),
-                ServerEvent::ToolFinished { name, is_error } => {
+                ServerEvent::ToolStarted { name, .. } => eprintln!("\n[tool] {name}"),
+                ServerEvent::ToolFinished { name, is_error, .. } => {
                     eprintln!("[tool] {name} {}", if is_error { "failed" } else { "ok" });
                 }
                 _ => {}

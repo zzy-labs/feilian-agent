@@ -2,6 +2,8 @@ export type RouteTab = "chat" | "settings" | "skills" | "memory" | "tasks";
 
 export type ThemeMode = "system" | "light" | "dark";
 
+export type LangMode = "zh" | "en";
+
 export interface BootstrapInfo {
   email: string;
   insecure: boolean;
@@ -92,11 +94,22 @@ export interface MemorySnapshot {
   curation_note: string;
 }
 
+export interface ToolCallEntry {
+  id: string;
+  callId?: string;
+  name: string;
+  argumentsRaw: string;
+  args: Record<string, unknown> | null;
+  status: "running" | "ok" | "err";
+  output?: string;
+  notices?: string[];
+}
+
 export type ServerEvent =
   | { event: "turn_started"; session_id: string }
   | { event: "text_delta"; text: string }
-  | { event: "tool_started"; name: string }
-  | { event: "tool_finished"; name: string; is_error: boolean }
+  | { event: "tool_started"; name: string; call_id?: string; arguments?: string }
+  | { event: "tool_finished"; name: string; is_error: boolean; call_id?: string; output?: string }
   | {
       event: "turn_completed";
       text: string;

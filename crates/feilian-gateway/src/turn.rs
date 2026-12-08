@@ -393,12 +393,25 @@ fn map_turn_event(session_id: &str, event: TurnEvent<'_>) -> ServerEvent {
         TurnEvent::TextDelta(text) => ServerEvent::TextDelta {
             text: text.to_owned(),
         },
-        TurnEvent::ToolStarted(name) => ServerEvent::ToolStarted {
+        TurnEvent::ToolStarted {
+            call_id,
+            name,
+            arguments,
+        } => ServerEvent::ToolStarted {
             name: name.to_owned(),
+            call_id: (!call_id.is_empty()).then(|| call_id.to_owned()),
+            arguments: Some(arguments.to_owned()),
         },
-        TurnEvent::ToolFinished { name, is_error } => ServerEvent::ToolFinished {
+        TurnEvent::ToolFinished {
+            call_id,
+            name,
+            is_error,
+            output,
+        } => ServerEvent::ToolFinished {
             name: name.to_owned(),
             is_error,
+            call_id: (!call_id.is_empty()).then(|| call_id.to_owned()),
+            output: Some(output.to_owned()),
         },
         TurnEvent::SuspectedInjection { tool, patterns } => ServerEvent::SuspectedInjection {
             tool: tool.to_owned(),

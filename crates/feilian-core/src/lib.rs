@@ -99,10 +99,16 @@ impl Approver for AllowAll {
 /// them. Nothing here is persisted directly - the daemon persists the wire form.
 pub enum TurnEvent<'a> {
     TextDelta(&'a str),
-    ToolStarted(&'a str),
+    ToolStarted {
+        call_id: &'a str,
+        name: &'a str,
+        arguments: &'a str,
+    },
     ToolFinished {
+        call_id: &'a str,
         name: &'a str,
         is_error: bool,
+        output: &'a str,
     },
     /// Untrusted content contained instruction-like text. Reported, not blocked.
     SuspectedInjection {

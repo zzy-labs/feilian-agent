@@ -20,6 +20,31 @@ use crate::render::render_tool_message;
 use crate::{ApprovalDecision, ApprovalRequest, Approver, Result, TurnEvent};
 
 const MAX_TOOL_CONCURRENCY: usize = 10;
+const EVENT_ARGS_CHAR_LIMIT: usize = 8_000;
+const EVENT_OUTPUT_CHAR_LIMIT: usize = 16_000;
+
+fn sanitize_event_payload(raw: &str, max_chars: usize) -> String {
+    let redacted = crate::render::redact_secrets(raw);
+    let mut chars = redacted.chars();
+    let kept: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{kept}…")
+    } else {
+        kept
+    }
+}
+
+fn emit_tool_started<F>(call: &ToolCall, on_event: &mut F)
+where
+    F: FnMut(TurnEvent<'_>),
+{
+    let args = sanitize_event_payload(&call.arguments, EVENT_ARGS_CHAR_LIMIT);
+    on_event(TurnEvent::ToolStarted {
+        call_id: &call.id,
+        name: &call.name,
+        arguments: &args,
+    });
+}
 
 /// One contiguous slice of tool calls sharing a concurrency mode.
 #[derive(Debug)]
@@ -115,7 +140,7 @@ async fn execute_single_call<F>(
 where
     F: FnMut(TurnEvent<'_>),
 {
-    on_event(TurnEvent::ToolStarted(&call.name));
+    emit_tool_started(call, on_event);
     let tc_id = cfg
         .store
         .begin_tool_call(assistant_msg_id, &call.name, &call.arguments)?;
@@ -137,7 +162,7 @@ where
     // while recording `ToolStarted` in deterministic order.
     let mut prechecked = Vec::with_capacity(calls.len());
     for call in calls {
-        on_event(TurnEvent::ToolStarted(&call.name));
+        emit_tool_started(call, on_event);
         let tc_id = cfg
             .store
             .begin_tool_call(assistant_msg_id, &call.name, &call.arguments)?;
@@ -345,9 +370,12 @@ where
         ));
     }
 
+    let output_preview = sanitize_event_payload(&output.content, EVENT_OUTPUT_CHAR_LIMIT);
     on_event(TurnEvent::ToolFinished {
+        call_id: &call.id,
         name: &call.name,
         is_error: output.is_error,
+        output: &output_preview,
     });
 
     let message = Message::Tool {

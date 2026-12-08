@@ -620,8 +620,8 @@ fn apply_event(state: &mut AppState, event: ServerEvent) {
     match event {
         ServerEvent::TurnStarted { .. } => state.phase = Phase::Running,
         ServerEvent::TextDelta { text } => state.push_delta(&text),
-        ServerEvent::ToolStarted { name } => state.push_status(format!("running {name}…")),
-        ServerEvent::ToolFinished { name, is_error } => {
+        ServerEvent::ToolStarted { name, .. } => state.push_status(format!("running {name}…")),
+        ServerEvent::ToolFinished { name, is_error, .. } => {
             state.push_status(format!("{} {name}", if is_error { "✗" } else { "✓" }))
         }
         ServerEvent::TurnFailed { message } => {

@@ -442,6 +442,17 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Highest event sequence number persisted for `session_id`, or `0` if none.
+    pub fn latest_event_seq(&self, session_id: &str) -> Result<i64> {
+        let conn = self.conn()?;
+        let seq: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_id = ?1",
+            [session_id],
+            |row| row.get(0),
+        )?;
+        Ok(seq)
+    }
+
     /// Full-text search across message bodies.
     pub fn search(&self, query: &str, limit: u32) -> Result<Vec<SearchHit>> {
         let conn = self.conn()?;

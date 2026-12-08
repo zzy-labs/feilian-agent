@@ -587,12 +587,12 @@ impl RouterInner {
                 acc_text.push_str(&text);
                 stream.on_text_delta(&text).await;
             }
-            ServerEvent::ToolStarted { name } => {
+            ServerEvent::ToolStarted { name, .. } => {
                 stream
                     .on_tool_event(&name, ToolTimelineStatus::Running)
                     .await;
             }
-            ServerEvent::ToolFinished { name, is_error } => {
+            ServerEvent::ToolFinished { name, is_error, .. } => {
                 let status = if is_error {
                     ToolTimelineStatus::Failed
                 } else {

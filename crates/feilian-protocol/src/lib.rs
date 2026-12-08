@@ -385,10 +385,18 @@ pub enum ServerEvent {
     },
     ToolStarted {
         name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arguments: Option<String>,
     },
     ToolFinished {
         name: String,
         is_error: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
     },
     TurnCompleted {
         text: String,
@@ -475,10 +483,25 @@ mod tests {
         let event = ServerEvent::ToolFinished {
             name: "exec_command".to_owned(),
             is_error: true,
+            call_id: Some("call_1".to_owned()),
+            output: Some("exit_code: 1".to_owned()),
         };
         let encoded = serde_json::to_string(&event).expect("encode");
         let decoded: ServerEvent = serde_json::from_str(&encoded).expect("decode");
         assert_eq!(decoded, event);
+
+        // Legacy ToolStarted/ToolFinished without optional metadata must still decode.
+        let legacy: ServerEvent =
+            serde_json::from_str(r#"{"event":"tool_started","name":"read_file"}"#)
+                .expect("decode legacy");
+        assert_eq!(
+            legacy,
+            ServerEvent::ToolStarted {
+                name: "read_file".to_owned(),
+                call_id: None,
+                arguments: None,
+            }
+        );
 
         let sub = ServerEvent::SubagentSpawned {
             session_id: "s1".to_owned(),

@@ -206,7 +206,11 @@ impl Gateway {
             list.retain(|(wid, _)| *wid != conn_id);
         }
         let events = self.store.events_since(session_id, from_seq.unwrap_or(1))?;
-        let last_seq = events.last().map(|(seq, _)| *seq).unwrap_or(0);
+        let last_seq = if let Some((seq, _)) = events.last() {
+            *seq
+        } else {
+            self.store.latest_event_seq(session_id)?
+        };
         write_json(
             writer,
             &Response::Subscribed {
