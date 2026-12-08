@@ -68,8 +68,10 @@ impl LlmJudge {
             temperature: Some(0.0),
             // Reasoning models spend tokens thinking before they answer: with a
             // tiny budget the content came back empty and every verdict was
-            // "undecided", which silently sent everything to the human.
-            max_tokens: Some(256),
+            // "undecided", which silently sent everything to the human. Measured on
+            // `ling-3.0-flash`: 257 reasoning tokens for a two-line classification, so
+            // 256 was guaranteed to fail and 1024 leaves room for models that think more.
+            max_tokens: Some(1024),
             ..LlmRequest::default()
         };
 

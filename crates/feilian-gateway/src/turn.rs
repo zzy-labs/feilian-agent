@@ -422,13 +422,16 @@ impl Gateway {
             return;
         }
         let Ok(messages) = self.store.messages(session_id) else {
+            tracing::debug!(session_id, "title generation: no messages readable");
             return;
         };
         // The reference implementation feeds text blocks only, tail-sliced to 1,000
         // characters. Tool traffic carries no topic, so it is skipped rather than
         // truncated into the prompt.
         let mut conversation = String::new();
-        for message in &messages {
+        let mut user_text = String::new();
+        for message in messages.iter().filter(|m| m.role == "user").take(1) {
+            user_text.push_str(&message.content);
             let text: String = serde_json::from_str::<serde_json::Value>(&message.content)
                 .ok()
                 .and_then(|value| {
@@ -454,10 +457,13 @@ impl Gateway {
         }
 
         let Ok(model) = self.model.read().map(|model| model.clone()) else {
+            tracing::warn!(session_id, "title generation: model config is locked");
             return;
         };
         let variant = feilian_prompts::Variant::for_provider(&model.provider);
-        let Ok(prompt) = feilian_prompts::session_title(&conversation, variant) else {
+        let language = feilian_prompts::detect_language(&user_text);
+        let Ok(prompt) = feilian_prompts::session_title(&conversation, language, variant) else {
+            tracing::warn!(session_id, "title generation: prompt failed to render");
             return;
         };
         let client = ModelClient::new(model.wire, &model.base_url, &model.api_key);
@@ -467,12 +473,15 @@ impl Gateway {
                 content: prompt.text(),
             }],
             temperature: Some(0.0),
-            // Enough for a short title plus whatever thinking a small model does first.
-            max_tokens: Some(128),
+            // Reasoning models think before they answer, and the budget covers both:
+            // with 128 tokens `ling-3.0-flash` spent all of it thinking and returned an
+            // empty string, which looked exactly like a model that cannot name things.
+            max_tokens: Some(512),
             ..LlmRequest::default()
         };
         let (tx, mut rx) = mpsc::unbounded_channel();
-        if client.stream(request, tx).await.is_err() {
+        if let Err(error) = client.stream(request, tx).await {
+            tracing::debug!(session_id, error = %error, "title generation: provider call failed");
             return;
         }
         let mut reply = String::new();
@@ -513,17 +522,17 @@ impl Gateway {
             Ok(Some((_, source))) if source == "default" => {}
             _ => return false,
         }
-        // "The first user turn" — not "two messages": a turn that used tools appends
-        // tool messages too, so counting exchanges by message count would have skipped
-        // the title on exactly the sessions worth naming.
+        // Any turn may name the session, as long as nobody has named it yet. An earlier
+        // version required "exactly one user message", which meant a single failed
+        // attempt — a provider hiccup, or a second message arriving before the background
+        // task ran — left the session called "New chat" forever. Retrying is what the
+        // reference implementation does, and it costs one small request per turn until it
+        // succeeds.
         self.store
             .messages(session_id)
             .map(|messages| {
-                let user_turns = messages
-                    .iter()
-                    .filter(|message| message.role == "user")
-                    .count();
-                user_turns == 1 && messages.len() >= 2
+                let user_turns = messages.iter().filter(|m| m.role == "user").count();
+                user_turns >= 1 && messages.len() >= 2
             })
             .unwrap_or(false)
     }

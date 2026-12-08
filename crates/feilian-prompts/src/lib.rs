@@ -211,14 +211,56 @@ pub fn reviewer(tool: &str, arguments: &str, variant: Variant) -> Result<Rendere
 /// The transcript itself is passed as messages, not interpolated into this
 /// template: stuffing a conversation into a string defeats the point of a
 /// message-based API and makes the size unpredictable.
+/// Name the language a conversation is written in, for the title prompt.
+///
+/// The title generator otherwise mirrors whatever dominates the transcript, and tool
+/// output is English even when the user is not — a Chinese conversation came back with an
+/// English title twice. Deciding this in code makes it independent of the model.
+pub fn detect_language(text: &str) -> &'static str {
+    // Presence of a script, not a ratio. A Chinese user gluing English words into a
+    // sentence ("帮我看下 crates 目录") is still writing Chinese, and an English speaker
+    // quoting one Chinese word is still writing English; the first case is far more
+    // common and a ratio gets it wrong.
+    let mut has_cjk = false;
+    let mut has_kana = false;
+    let mut has_hangul = false;
+    let mut has_cyrillic = false;
+    let mut has_arabic = false;
+    for ch in text.chars() {
+        match ch as u32 {
+            0x3040..=0x30FF => has_kana = true,
+            0x4E00..=0x9FFF | 0x3400..=0x4DBF => has_cjk = true,
+            0xAC00..=0xD7AF => has_hangul = true,
+            0x0400..=0x04FF => has_cyrillic = true,
+            0x0600..=0x06FF => has_arabic = true,
+            _ => {}
+        }
+    }
+    // Kana beside kanji is Japanese; kanji alone is Chinese.
+    if has_kana {
+        "Japanese"
+    } else if has_cjk {
+        "Chinese"
+    } else if has_hangul {
+        "Korean"
+    } else if has_cyrillic {
+        "Russian"
+    } else if has_arabic {
+        "Arabic"
+    } else {
+        "English"
+    }
+}
+
 /// Prompt for naming a session from its opening exchange.
 ///
 /// The wording is the reference implementation's (3-7 words, sentence case, JSON with a
 /// single `title` field, good and bad examples): a title generator is a classification
 /// problem, and those examples are what pin the expected shape down.
-pub fn session_title(conversation: &str, variant: Variant) -> Result<Rendered> {
+pub fn session_title(conversation: &str, language: &str, variant: Variant) -> Result<Rendered> {
     let mut variables = HashMap::new();
     variables.insert("conversation", conversation);
+    variables.insert("language", language);
 
     Ok(Rendered {
         sections: vec![Section {
@@ -739,5 +781,37 @@ mod tests {
         assert!(plan.contains("Critical Files for Implementation"));
         let general = subagent_system("general-purpose", Variant::Default).expect("general");
         assert!(general.contains("general-purpose subagent"));
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::detect_language;
+
+    #[test]
+    fn detects_the_language_of_the_users_messages() {
+        assert_eq!(
+            detect_language("帮我看下这个项目里有多少个 crate"),
+            "Chinese"
+        );
+        assert_eq!(
+            detect_language("このプロジェクトについて教えて"),
+            "Japanese"
+        );
+        assert_eq!(detect_language("프로젝트 크레이트 수를 알려줘"), "Korean");
+        assert_eq!(
+            detect_language("how many crates are in this workspace"),
+            "English"
+        );
+    }
+
+    #[test]
+    fn english_words_inside_a_chinese_message_do_not_flip_the_language() {
+        // The bug this guards: a Chinese conversation with English tool output produced
+        // an English title, twice.
+        assert_eq!(
+            detect_language("帮我查一下 crates 目录里有多少个 Cargo.toml"),
+            "Chinese"
+        );
     }
 }
