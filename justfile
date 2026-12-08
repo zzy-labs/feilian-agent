@@ -71,9 +71,14 @@ ci: fmt-check clippy repo-checks test
 build:
     cargo build --workspace
 
-# Build the embedded Vite React SPA under web/dist/
+# Build the embedded Vite React SPA under web/dist/.
+#
+# The bundle is embedded with include_dir! at *compile* time, so a rebuild of the SPA
+# without a rebuild of the binary leaves the daemon serving the previous UI — which
+# looks like "my frontend fix did nothing". Rebuilding here makes that impossible.
 web-build:
     pnpm --dir web install --frozen-lockfile && pnpm --dir web build
+    cargo build -p feilian-cli
 
 # Run the Vite dev server (proxies /api to loopback daemon)
 web-dev:
