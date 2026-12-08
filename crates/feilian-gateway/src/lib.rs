@@ -47,7 +47,9 @@ pub enum GatewayError {
     Accept(#[source] std::io::Error),
     #[error("i/o error on the client connection")]
     Io(#[from] std::io::Error),
-    #[error("persistence failed")]
+    // The cause is part of the message: this string reaches the client, and
+    // "persistence failed" tells a user nothing about a workspace path they typed.
+    #[error("{0}")]
     Store(#[from] StoreError),
 }
 
@@ -354,7 +356,18 @@ impl Gateway {
                 }
             };
 
-            self.dispatch(conn_id, request, &writer).await?;
+            // A failed request is the client's to handle: report it and keep the
+            // connection. Dropping the socket tells a client nothing, and one bad path
+            // (an invalid workspace) must not look like the daemon crashed.
+            if let Err(error) = self.dispatch(conn_id, request, &writer).await {
+                tracing::debug!(error = %error, "request failed");
+                write_json(
+                    &writer,
+                    &Response::Error {
+                        message: error.to_string(),
+                    },
+                );
+            }
         }
         self.unsubscribe_conn(conn_id);
         Ok(())

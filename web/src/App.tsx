@@ -106,7 +106,10 @@ export function App() {
           } else {
             const created = await client.createSession(
               lang === "zh" ? "新对话" : "New chat",
-              ".",
+              // Empty means "no preference": the daemon resolves it to the configured
+              // default workspace. "." meant the daemon's launch directory, which made
+              // two clients answer the same question from different directories.
+              "",
             );
             setSessions([created]);
             setActiveSessionId(created.id);
@@ -187,7 +190,7 @@ export function App() {
     try {
       const created = await client.createSession(
         lang === "zh" ? "新对话" : "New chat",
-        ".",
+        "",
       );
       await refreshSessions(false);
       setActiveSessionId(created.id);
@@ -230,7 +233,7 @@ export function App() {
       } else {
         const created = await client.createSession(
           lang === "zh" ? "新对话" : "New chat",
-          ".",
+          "",
         );
         setSessions([created]);
         setActiveSessionId(created.id);

@@ -27,6 +27,17 @@ interface ChatPageProps {
   onSessionsChanged: () => Promise<void>;
 }
 
+/** Show `~/code` rather than `/Users/someone/code` in a dense header line. */
+function shortenPath(path: string): string {
+  const home = "/Users/";
+  if (path.startsWith(home)) {
+    const rest = path.slice(home.length).split("/");
+    if (rest.length > 1) return `~/${rest.slice(1).join("/")}`;
+  }
+  if (path === "." || path === "") return "—";
+  return path;
+}
+
 type TranscriptItem =
   | { id: string; kind: "user"; text: string }
   | { id: string; kind: "tool_group"; tools: ToolCallEntry[] }
@@ -707,7 +718,8 @@ export function ChatPage({
             )}
             {activeSession && (
               <span className="stage-bar__meta mono">
-                {activeSession.id.slice(0, 8)} · {activeSession.cwd}
+                {activeSession.id.slice(0, 8)} ·{" "}
+                <span title={activeSession.cwd}>{shortenPath(activeSession.cwd)}</span>
               </span>
             )}
           </div>

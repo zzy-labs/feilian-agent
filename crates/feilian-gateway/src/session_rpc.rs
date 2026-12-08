@@ -125,6 +125,36 @@ impl Gateway {
         );
     }
 
+    /// Turn whatever a client sent into an absolute workspace.
+    ///
+    /// Clients send `.` when they have no preference. Taking that literally would pin the
+    /// session to whatever directory the daemon was started in — a value the user never
+    /// chose and that changes depending on how the service was launched. Placeholders
+    /// therefore resolve to the configured default workspace, and a relative path is
+    /// resolved against it rather than against the process.
+    pub(crate) fn resolve_session_cwd(&self, cwd: &str) -> Result<std::path::PathBuf> {
+        let trimmed = cwd.trim();
+        if feilian_config::CWD_PLACEHOLDERS.contains(&trimmed) {
+            return Ok(self.workspace.clone());
+        }
+        let path = feilian_config::expand_home(trimmed);
+        let resolved = if path.is_absolute() {
+            path
+        } else {
+            tracing::info!(
+                cwd = %trimmed,
+                "relative workspace resolved against the configured default"
+            );
+            self.workspace.join(path)
+        };
+        if !resolved.is_dir() {
+            return Err(crate::GatewayError::Store(
+                feilian_store::StoreError::InvalidWorkspace(resolved.display().to_string()),
+            ));
+        }
+        Ok(resolved)
+    }
+
     fn create_session_rpc(
         &self,
         title: String,
@@ -134,6 +164,7 @@ impl Gateway {
     ) -> Result<()> {
         let current = self.current_model();
         let mode = current.approval_mode;
+        let cwd = self.resolve_session_cwd(&cwd)?.display().to_string();
         let session = self.store.create_session(NewSession {
             title,
             cwd,

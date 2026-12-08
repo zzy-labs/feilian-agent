@@ -798,3 +798,32 @@ fn turn_events_name_their_session() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_placeholder_workspace_never_resolves_to_the_daemon_directory() {
+    // The bug this guards: the web app sent "." and every conversation ran wherever
+    // `feilian serve` happened to be started, so the same question behaved differently
+    // in two clients.
+    let dir = std::env::temp_dir().join(format!("feilian-ws-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let workspace = dir.join("workspace");
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let store =
+        std::sync::Arc::new(feilian_store::Store::open(dir.join("state.db")).expect("store"));
+    let gateway = Gateway::new(store, test_model(), workspace.clone()).with_auto_title(false);
+
+    for placeholder in [".", "auto", "cwd", ""] {
+        let resolved = gateway
+            .resolve_session_cwd(placeholder)
+            .expect("placeholder resolves");
+        assert_eq!(resolved, workspace, "{placeholder:?} escaped the workspace");
+    }
+
+    // A relative path is resolved against the configured workspace, not the process.
+    let sub = workspace.join("sub");
+    std::fs::create_dir_all(&sub).expect("sub");
+    assert_eq!(gateway.resolve_session_cwd("sub").expect("relative"), sub);
+
+    // A path that is not a directory is refused here, not inside the sandbox.
+    assert!(gateway.resolve_session_cwd("/definitely/not/here").is_err());
+}

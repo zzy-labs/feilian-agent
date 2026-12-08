@@ -45,6 +45,10 @@ pub enum StoreError {
     Poisoned,
     #[error("session {0} does not exist")]
     SessionNotFound(String),
+    /// A workspace path that is not a directory. Reported before a turn starts rather
+    /// than failing inside the sandbox, where it reads like a sandbox bug.
+    #[error("workspace is not a directory: {0}")]
+    InvalidWorkspace(String),
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -202,6 +206,24 @@ impl Store {
         )?;
         let rows = stmt.query_map(params![limit, i64::from(include_archived)], row_to_session)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Rewrite placeholder working directories to an absolute default.
+    ///
+    /// Sessions created before the daemon understood `.` as "no preference" stored it
+    /// verbatim, so their workspace silently followed wherever the daemon was started.
+    /// Resolving them once, at startup, makes an old session behave the way it did when
+    /// it was created.
+    pub fn migrate_placeholder_cwds(&self, placeholders: &[&str], target: &str) -> Result<usize> {
+        let conn = self.conn()?;
+        let mut updated = 0;
+        for placeholder in placeholders {
+            updated += conn.execute(
+                "UPDATE sessions SET cwd = ?1 WHERE cwd = ?2",
+                params![target, placeholder],
+            )?;
+        }
+        Ok(updated)
     }
 
     /// Pin or unpin. Pinned sessions sort first, newest pin first.
@@ -857,5 +879,56 @@ mod tempdir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod cwd_migration_tests {
+    use super::{NewSession, Store};
+
+    #[test]
+    fn placeholder_cwds_are_repaired_once() {
+        let dir = std::env::temp_dir().join(format!("feilian-cwd-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let store = Store::open(dir.join("state.db")).expect("store");
+
+        for cwd in [".", "", "auto", "/already/absolute"] {
+            store
+                .create_session(NewSession {
+                    title: "t".to_owned(),
+                    cwd: cwd.to_owned(),
+                    provider: None,
+                    model: None,
+                    parent_id: None,
+                })
+                .expect("create");
+        }
+
+        let repaired = store
+            .migrate_placeholder_cwds(&[".", "", "auto"], "/home/user/feilian-working")
+            .expect("migrate");
+        assert_eq!(repaired, 3);
+
+        let kinds: Vec<String> = store
+            .list_sessions(10, true)
+            .expect("list")
+            .into_iter()
+            .map(|session| session.cwd)
+            .collect();
+        let repaired_count = kinds
+            .iter()
+            .filter(|cwd| cwd.as_str() == "/home/user/feilian-working")
+            .count();
+        assert_eq!(repaired_count, 3);
+        // An absolute path was never a placeholder and is left alone.
+        assert!(kinds.iter().any(|cwd| cwd == "/already/absolute"));
+        // Running it again changes nothing: the repair is idempotent.
+        assert_eq!(
+            store
+                .migrate_placeholder_cwds(&[".", "", "auto"], "/home/user/feilian-working")
+                .expect("migrate"),
+            0
+        );
     }
 }

@@ -174,6 +174,31 @@ pub struct EgressSection {
     pub deny: Vec<String>,
 }
 
+/// `[agent]` — where the agent works when a client does not say.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSection {
+    /// Default workspace for sessions that do not name one.
+    ///
+    /// `~` is expanded. `.`, `auto` and an empty string are placeholders meaning "no
+    /// preference" and resolve to this value; the daemon's own working directory is
+    /// never used, because where a server happened to be started is not a choice the
+    /// user made.
+    #[serde(default = "default_workspace_setting")]
+    pub workspace: String,
+}
+
+fn default_workspace_setting() -> String {
+    "~/feilian-working".to_owned()
+}
+
+impl Default for AgentSection {
+    fn default() -> Self {
+        Self {
+            workspace: default_workspace_setting(),
+        }
+    }
+}
+
 /// `[sessions]` — behaviour of the conversation list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionsSection {
@@ -221,6 +246,8 @@ pub struct FileConfig {
     pub sandbox: SandboxSection,
     #[serde(default)]
     pub sessions: SessionsSection,
+    #[serde(default)]
+    pub agent: AgentSection,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -366,6 +393,39 @@ pub fn sandbox_network(home: &std::path::Path) -> bool {
     load_file_config(home)
         .map(|cfg| cfg.sandbox.network)
         .unwrap_or(false)
+}
+
+/// Paths a client sends when it has no preference. Never resolved as paths: `.` means
+/// "wherever the server was started" if taken literally, which is not a user decision.
+pub const CWD_PLACEHOLDERS: &[&str] = &[".", "auto", "cwd", ""];
+
+/// Expand a leading `~` and return an absolute path.
+pub fn expand_home(path: &str) -> std::path::PathBuf {
+    let trimmed = path.trim();
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    if let (Some(rest), Some(home)) = (trimmed.strip_prefix("~/"), home.as_ref()) {
+        return home.join(rest);
+    }
+    if trimmed == "~" {
+        return home.unwrap_or_else(|| std::path::PathBuf::from("~"));
+    }
+    std::path::PathBuf::from(trimmed)
+}
+
+/// The workspace a session uses when it does not name one: `[agent] workspace`, with
+/// `~` expanded. The directory is created if missing, because a first turn in a
+/// directory that does not exist fails in a way that reads like a sandbox bug.
+pub fn default_workspace(home: &std::path::Path) -> std::path::PathBuf {
+    let configured = load_file_config(home)
+        .map(|config| config.agent.workspace)
+        .unwrap_or_else(|_| default_workspace_setting());
+    let path = expand_home(&configured);
+    // A missing workspace makes the first turn fail inside the sandbox, which reads like
+    // a sandbox bug. Creating it here is silent and idempotent.
+    if !path.exists() {
+        let _ = std::fs::create_dir_all(&path);
+    }
+    path
 }
 
 /// Whether the daemon may name sessions automatically.
@@ -773,5 +833,31 @@ timeout_secs = 5
         assert_eq!(file.approval.deny, vec!["rm -rf"]);
 
         let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::{CWD_PLACEHOLDERS, expand_home};
+
+    #[test]
+    fn the_placeholders_are_the_ones_clients_send() {
+        for placeholder in [".", "auto", "cwd", ""] {
+            assert!(CWD_PLACEHOLDERS.contains(&placeholder));
+        }
+        assert!(!CWD_PLACEHOLDERS.contains(&"/tmp"));
+    }
+
+    #[test]
+    fn home_prefixes_expand_and_absolute_paths_survive() {
+        let home = std::env::var("HOME").expect("HOME");
+        assert_eq!(
+            expand_home("~/feilian-working"),
+            std::path::PathBuf::from(&home).join("feilian-working")
+        );
+        assert_eq!(
+            expand_home("/var/tmp/x"),
+            std::path::PathBuf::from("/var/tmp/x")
+        );
     }
 }

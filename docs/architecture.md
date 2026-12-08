@@ -419,3 +419,21 @@ Not blocking M2:
   at most two locales.
 - **Telemetry** *(resolved)*: no remote telemetry or automatic upload; local rolling `tracing` logs
   (`feilian logs`) and user-confirmed post-crash GitHub issue prompts only.
+
+## Working directories
+
+Where a session works is decided by the daemon, not by the client, and never by the
+process's own directory.
+
+- Clients send `.`, `auto`, `cwd` or an empty string when they have no preference. Those
+  are placeholders, not paths.
+- A placeholder resolves to `[agent] workspace` (`~/feilian-working` by default), which is
+  created if missing. IM channels keep their own `default_cwd`, which takes precedence.
+- A relative path is resolved against `[agent] workspace`; an absolute path is used as
+  given, and refused before the turn starts if it is not a directory.
+- Sessions store the resolved absolute path. A `cwd` of `.` in the database means the
+  repair at startup did not run.
+
+The rule exists because taking `.` literally tied every web conversation to wherever
+`feilian serve` was launched: two clients answered the same question from different
+directories, and restarting the daemon from another directory moved every conversation.

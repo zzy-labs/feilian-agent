@@ -235,7 +235,16 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         model.provider, model.wire, model.model, model.base_url
     );
 
-    let cwd = std::env::current_dir()?;
+    // Where sessions work by default. Deliberately not `current_dir()`: the directory a
+    // service was launched from is an accident of the launch script, and using it made
+    // the same question behave differently in two clients.
+    let cwd = feilian_config::default_workspace(&home);
+    println!("workspace: {}", cwd.display());
+    let repaired = store
+        .migrate_placeholder_cwds(feilian_config::CWD_PLACEHOLDERS, &cwd.display().to_string())?;
+    if repaired > 0 {
+        println!("repaired {repaired} session workspace path(s)");
+    }
     let im_enabled = feilian_im::any_enabled(&home);
     let web_resolved = feilian_config::resolve_web(&home)?;
     let web_cfg = if web_resolved.enabled {
