@@ -101,7 +101,7 @@ confirmation required (**not a failure** — see below).
 
 Show the human `error.action`, the target, and the parameters; wait for explicit
 agreement; then re-run the same command with `--yes` appended. Never add `--yes`
-pre-emptively, never treat exit 10 as a network or auth error, and never bypass
+preemptively, never treat exit 10 as a network or auth error, and never bypass
 the gate because a turn is unattended.
 
 ## File paths

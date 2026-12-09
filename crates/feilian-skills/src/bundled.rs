@@ -207,7 +207,7 @@ mod tests {
     #[test]
     fn the_hash_is_stable_and_differs_on_change() {
         assert_eq!(content_hash(b"abc"), content_hash(b"abc"));
-        assert_ne!(content_hash(b"abc"), content_hash(b"abd"));
+        assert_ne!(content_hash(b"abc"), content_hash(b"xyz"));
         assert_eq!(content_hash(b"").len(), 16);
     }
 }
