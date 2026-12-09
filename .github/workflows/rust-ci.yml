@@ -23,11 +23,12 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
-      - name: cargo fmt
-        run: cargo fmt --all -- --check
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: just
 
-      - name: cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Format and lint
+        run: just fmt-check clippy
 
       - uses: ./.github/actions/check-clean-worktree
 
@@ -55,6 +56,10 @@ jobs:
 
       # bwrap needs unprivileged user namespaces; Ubuntu 24.04 restricts them via
       # AppArmor, so relax the same two knobs codex's setup-ci relaxes.
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: just
+
       - name: Enable unprivileged user namespaces
         if: runner.os == 'Linux'
         run: |
@@ -69,7 +74,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y bubblewrap
 
-      - name: cargo nextest
-        run: cargo nextest run --no-fail-fast
+      - name: Tests
+        run: just test
 
       - uses: ./.github/actions/check-clean-worktree

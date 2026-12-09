@@ -39,7 +39,7 @@ That shape decides what belongs here:
 
 | Command | Purpose |
 |---|---|
-| `just ci` | Format, lint, structural checks, tests — **must pass before you commit** |
+| `just ci` | Everything CI runs: format, structure, spelling, lint, licences, tests, the web bundle — **must pass before you commit** |
 | `just fmt` / `just clippy` / `just test` | The individual steps, for a tight loop |
 | `just web-build` | Rebuild the SPA *and* the binary that embeds it |
 | `just verify-linux` | clippy + tests on a second Linux machine; set `FEILIAN_LINUX_HOST` |

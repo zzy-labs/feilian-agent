@@ -14,16 +14,14 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8 # 1.99.1
 
-      # Structural invariants that cargo/clippy cannot express. Checks live in
-      # scripts so `just repo-checks` gives the same answer locally.
-      - name: Verify crate dependency direction
-        run: python3 .github/scripts/verify_boundaries.py
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: just
 
-      # A workflow that fails to parse is only discovered when it runs, which is
-      # too late on the default branch. actionlint is the right tool for this;
-      # until we add it, manifests carry the structural checks we can verify.
-      - name: Verify crate manifests inherit workspace settings
-        run: python3 .github/scripts/verify_manifests.py
+      # Every structural check the daemon cannot express, as one recipe so CI and a
+      # developer machine cannot drift apart.
+      - name: Structural checks
+        run: just repo-checks
 
       # Private repositories only get GitHub secret scanning with Advanced Security,
       # so the tree is checked here instead. A credential in a tracked file is a leak

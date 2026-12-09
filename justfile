@@ -59,13 +59,45 @@ test-cargo *args:
 deny:
     cargo deny check
 
+# Spelling, with the repository's own dictionary and skip list (.codespellrc).
+# Refuses to pass silently when the tool is missing: a check nobody runs is not a check.
+spell:
+    @command -v codespell >/dev/null 2>&1 || { echo "codespell is not installed: brew install codespell (or pipx install codespell)"; exit 1; }
+    codespell
+
+# The web bundle is committed and embedded in the binary, so the build has to be
+# reproducible: rebuild from source and refuse to continue if web/dist changed.
+web-check:
+    pnpm --dir web install --frozen-lockfile
+    pnpm --dir web typecheck
+    pnpm --dir web build
+    git diff --exit-code -- web/dist
+
+# The CI jobs end with a clean-worktree check. Locally the tree is usually dirty before
+# the gate (you are mid-change), so the question is narrower: did the gate itself change
+# anything? Snapshot first, compare last.
+tree-snapshot:
+    @git status --porcelain=v1 --untracked-files=normal --ignore-submodules=none > "$(git rev-parse --git-dir)/feilian-gate-before"
+
+tree-check:
+    @before="$(git rev-parse --git-dir)/feilian-gate-before"; \
+    git status --porcelain=v1 --untracked-files=normal --ignore-submodules=none > "$before.after"; \
+    if ! diff -q "$before" "$before.after" >/dev/null; then \
+        diff -u "$before" "$before.after" || true; \
+        echo "the gate changed the worktree; a check that dirties it is a check that misleads"; \
+        exit 1; \
+    fi
+
 # Structural checks that cargo/clippy cannot express (same script CI runs)
 repo-checks:
     python3 .github/scripts/verify_boundaries.py
+    python3 .github/scripts/verify_manifests.py
     python3 .github/scripts/check_secrets.py
 
-# Pre-commit gate: format + lint + structural + test
-ci: fmt-check clippy repo-checks test
+# The gate. Mirrors every check CI runs, so a green `just ci` means a green pipeline:
+# format, structure, spelling, lint, licences, tests, the web bundle, and a final check
+# that none of it left the worktree dirty.
+ci: tree-snapshot fmt-check repo-checks spell clippy deny test web-check tree-check
 
 # Debug build
 build:

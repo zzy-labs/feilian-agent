@@ -84,7 +84,7 @@ and never add negation rules that would commit files from it.
 | `just fmt` | format |
 | `just clippy` | lint; warnings are errors |
 | `just test` | nextest (`just test-cargo` if nextest is missing) |
-| `just ci` | fmt-check + clippy + repo-checks + test |
+| `just ci` | every check CI runs: fmt, structure, spelling, lint, licences, tests, web bundle |
 
 **`just ci` must pass before you commit.** If it cannot, say why in the PR. Never skip silently.
 

@@ -1,4 +1,4 @@
 [codespell]
 # Cargo.lock, target/, and bundled Vite assets are generated artifacts.
-skip = ./.git,./target,./Cargo.lock,./web/dist,./web/node_modules,./web/pnpm-lock.yaml
+skip = ./.git,./target,./internal,./Cargo.lock,./web/dist,./web/node_modules,./web/pnpm-lock.yaml
 ignore-words = .codespellignore
