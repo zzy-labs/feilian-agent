@@ -422,3 +422,22 @@ fn which(program: &str) -> Option<PathBuf> {
         .map(|dir| dir.join(program))
         .find(|candidate| candidate.is_file())
 }
+
+/// Compilers write temp files into `$TMPDIR`, which on macOS lives under `/var`, a
+/// symlink to `/private/var`. Seatbelt matches the resolved path, so granting the
+/// unresolved one lets every `clang++`/`g++` fail with "unable to make temporary file".
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn the_temp_directory_is_writable() {
+    if !require_sandbox() {
+        return;
+    }
+    let workspace = Workspace::new("tmpdir");
+    let output = run(&workspace, "touch \"$TMPDIR/feilian-probe\" && echo wrote").await;
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("wrote"),
+        "stdout: {} stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        stderr(&output)
+    );
+}

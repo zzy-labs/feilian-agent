@@ -55,7 +55,17 @@ fn build_profile(workspace: &Path, network: bool, proxy_port: Option<u16>) -> St
         PathBuf::from("/private/var/tmp"),
     ];
     if let Some(tmpdir) = std::env::var_os("TMPDIR") {
-        writable.push(PathBuf::from(tmpdir));
+        // Seatbelt matches the resolved vnode, and on macOS `$TMPDIR` lives under
+        // `/var`, which is a symlink to `/private/var`. Adding the unresolved path
+        // grants nothing: every compiler then fails with "unable to make temporary
+        // file: Operation not permitted".
+        let raw = PathBuf::from(&tmpdir);
+        writable.push(raw.clone());
+        if let Ok(resolved) = std::fs::canonicalize(&raw)
+            && resolved != raw
+        {
+            writable.push(resolved);
+        }
     }
 
     let writable_rules = writable
