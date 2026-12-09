@@ -228,29 +228,28 @@ impl Gateway {
         self
     }
 
-    /// One line describing what the sandbox permits, for the prompt.
+    /// What the sandbox permits, in the prose the prompt template expects.
     ///
     /// The model cannot introspect the sandbox; it either knows the policy or invents
     /// one. Spelling it out is cheaper than a wrong refusal.
-    pub(crate) fn sandbox_summary(&self) -> String {
+    pub(crate) fn network_summary(&self) -> String {
         let model = self.current_model();
         let home = model.home.unwrap_or_else(feilian_config::feilian_home);
-        let network = feilian_config::sandbox_network(&home);
-        let (allow, deny) = feilian_config::sandbox_egress(&home);
-        if !network {
-            return "network disabled for sandboxed commands".to_owned();
+        if !feilian_config::sandbox_network(&home) {
+            return "disabled: sandboxed commands cannot open sockets".to_owned();
         }
+        let (allow, deny) = feilian_config::sandbox_egress(&home);
         if allow.is_empty() && deny.is_empty() {
-            return "network enabled; egress unrestricted".to_owned();
+            return "enabled".to_owned();
         }
         let mut parts = Vec::new();
         if !allow.is_empty() {
-            parts.push(format!("allow [{}]", allow.join(", ")));
+            parts.push(format!("allowing only {}", allow.join(", ")));
         }
         if !deny.is_empty() {
-            parts.push(format!("deny [{}]", deny.join(", ")));
+            parts.push(format!("denying {}", deny.join(", ")));
         }
-        format!("network enabled; egress allowlist {}", parts.join(" "))
+        format!("enabled, {}", parts.join(" and "))
     }
 
     /// Skills the daemon can actually use right now.

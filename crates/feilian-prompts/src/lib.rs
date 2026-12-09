@@ -50,13 +50,17 @@ pub struct PromptContext {
     pub shell: String,
     pub workspace: String,
     pub model: String,
-    /// What the sandbox actually allows, in one line.
+    /// What the sandbox allows, in prose: `enabled`, `disabled`, or an allowlist.
     ///
     /// The model has no way to observe its own policy, and without this it invents one:
     /// asked to shut down a remote host, it refused repeatedly because it "had no
     /// network", while the sandbox was configured with network enabled and the command
     /// would have worked.
-    pub sandbox: String,
+    pub network: String,
+    /// The approval mode's name: `default`, `auto`, `dont_ask`, `bypass`.
+    pub approval: String,
+    /// One sentence on what that mode does to the agent's own actions.
+    pub approval_effect: String,
     /// The user's own description of the agent, from `<home>/persona.md`.
     ///
     /// Appended after the identity rather than replacing it: a persona describes
@@ -138,7 +142,9 @@ pub fn system(context: &PromptContext, variant: Variant) -> Result<Rendered> {
     variables.insert("shell", context.shell.as_str());
     variables.insert("workspace", context.workspace.as_str());
     variables.insert("model", context.model.as_str());
-    variables.insert("sandbox", context.sandbox.as_str());
+    variables.insert("network", context.network.as_str());
+    variables.insert("approval", context.approval.as_str());
+    variables.insert("approval_effect", context.approval_effect.as_str());
 
     let env_section = environment(context, variant)?
         .sections
@@ -186,7 +192,9 @@ pub fn environment(context: &PromptContext, variant: Variant) -> Result<Rendered
     variables.insert("shell", context.shell.as_str());
     variables.insert("workspace", context.workspace.as_str());
     variables.insert("model", context.model.as_str());
-    variables.insert("sandbox", context.sandbox.as_str());
+    variables.insert("network", context.network.as_str());
+    variables.insert("approval", context.approval.as_str());
+    variables.insert("approval_effect", context.approval_effect.as_str());
     let _ = variant;
 
     Ok(Rendered {
@@ -555,7 +563,9 @@ mod tests {
             shell: "zsh".to_owned(),
             workspace: "/tmp/ws".to_owned(),
             model: "test-model".to_owned(),
-            sandbox: "network enabled; egress unrestricted".to_owned(),
+            network: "enabled".to_owned(),
+            approval: "auto".to_owned(),
+            approval_effect: "commands that need review are classified first".to_owned(),
             persona: None,
         }
     }

@@ -158,7 +158,9 @@ impl Gateway {
                 .unwrap_or_else(|| "sh".to_owned()),
             workspace: workspace.display().to_string(),
             model: model.model.clone(),
-            sandbox: self.sandbox_summary(),
+            network: self.network_summary(),
+            approval: mode_name(self.current_model().approval_mode).to_owned(),
+            approval_effect: approval_effect(self.current_model().approval_mode).to_owned(),
             persona: feilian_config::read_persona(),
         };
 
@@ -559,6 +561,37 @@ fn parse_title(reply: &str) -> Option<String> {
         return None;
     }
     Some(title.to_owned())
+}
+
+/// The approval mode's wire name, matching what the client sends.
+fn mode_name(mode: feilian_config::ApprovalMode) -> &'static str {
+    match mode {
+        feilian_config::ApprovalMode::Default => "default",
+        feilian_config::ApprovalMode::Auto => "auto",
+        feilian_config::ApprovalMode::DontAsk => "dont_ask",
+        feilian_config::ApprovalMode::Bypass => "bypass",
+    }
+}
+
+/// What the mode means for the agent, in one sentence.
+///
+/// Same shape as the reference implementation's approval-policy templates: a mode name is
+/// useless to a model, a sentence describing what happens to its commands is not.
+fn approval_effect(mode: feilian_config::ApprovalMode) -> &'static str {
+    match mode {
+        feilian_config::ApprovalMode::Default => {
+            "commands that modify state ask the user first; wait for the answer instead of retrying."
+        }
+        feilian_config::ApprovalMode::Auto => {
+            "commands that modify state are classified first and only ambiguous ones reach the user; an approval request is not a failure."
+        }
+        feilian_config::ApprovalMode::DontAsk => {
+            "nothing is ever approved by a human here, so commands needing approval are rejected outright."
+        }
+        feilian_config::ApprovalMode::Bypass => {
+            "everything runs without asking; there is no approval prompt to wait for."
+        }
+    }
 }
 
 fn map_turn_event(session_id: &str, event: TurnEvent<'_>) -> ServerEvent {

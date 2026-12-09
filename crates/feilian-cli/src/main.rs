@@ -473,19 +473,23 @@ fn dump_prompt(variant: feilian_prompts::Variant) {
     let home = feilian_home();
     let context = feilian_prompts::PromptContext {
         persona: feilian_config::read_persona(),
-        sandbox: {
+        network: {
             let network = feilian_config::sandbox_network(&home);
             let (allow, deny) = feilian_config::sandbox_egress(&home);
             match (network, allow.is_empty() && deny.is_empty()) {
-                (false, _) => "network disabled for sandboxed commands".to_owned(),
-                (true, true) => "network enabled; egress unrestricted".to_owned(),
+                (false, _) => "disabled: sandboxed commands cannot open sockets".to_owned(),
+                (true, true) => "enabled".to_owned(),
                 (true, false) => format!(
-                    "network enabled; egress allow [{}] deny [{}]",
+                    "enabled, allowing only {} and denying {}",
                     allow.join(", "),
                     deny.join(", ")
                 ),
             }
         },
+        approval: "auto".to_owned(),
+        approval_effect:
+            "commands that modify state are classified first and only ambiguous ones reach the user"
+                .to_owned(),
         os: std::env::consts::OS.to_owned(),
         shell: std::env::var("SHELL")
             .ok()
