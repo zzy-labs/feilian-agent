@@ -62,3 +62,16 @@ Pick 7: **lark-shared, lark-im, lark-contact, lark-doc, lark-drive, lark-calenda
 - `~/.agents/skills/lark-*/SKILL.md`; `lark-shared/references/lark-shared-{identity-and-permissions,output-contract,config-init,high-risk-approval,update-notice}.md`
 - `lark-im/SKILL.md`, `lark-event/SKILL.md`, `lark-drive/SKILL.md`, `lark-drive/references/lark-drive-export.md`
 - `@larksuite/cli/README.md`; `~/.lark-cli/config.json`; `lark-cli --help`, `skills list|read`, `auth status|login|scopes|check`, `config init|show|keychain-downgrade`, `doctor`, `whoami`, `schema`.
+
+## Corrections after verifying against the binary
+
+Written while the bundled skills were checked command-by-command against `lark-cli 1.0.100`.
+The sections above are the reading; these are the measured facts that differ.
+
+| Claim above | What the binary does |
+|---|---|
+| "Absolute file paths rejected (`unsafe file path`)" | An **allowlist**, not a rejection: uploads must resolve inside the current directory, `/tmp`, or `~/files`. Relative paths work. `/tmp/x` succeeds, `../etc/passwd` fails with a denylist message. lark-cli's own shared skill ("only relative paths") is stale too. |
+| `task +create --due date:YYYY-MM-DD` | Advertised by `--help` and then rejected: `failed to parse due time`. Working forms are bare `YYYY-MM-DD`, ISO 8601 with offset, a Unix timestamp, or `+2d`. |
+| `--as auto` "often picks bot" | `--help` lists only `user|bot`, but `auto` is accepted and resolves to `bot` — confirmed with `--dry-run`, which reports `"identity": "bot"`, and `auth status` shows `"defaultAs": "auto"`. |
+| Exit codes "non-zero" | Discrete: `0` success, `1` API/runtime (`subtype: rate_limit`, `retryable: true`), `2` validation, `3` authorization, `10` confirmation required. |
+| `mindnotes` inside `lark-doc` | Separate top-level domain with `nodes create|list`. |

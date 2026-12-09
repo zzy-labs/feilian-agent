@@ -251,12 +251,14 @@ async fn serve() -> Result<(), Box<dyn Error>> {
             .filter(|source| source == "bundled")
             .and_then(|_| store.skill_hash(name).ok().flatten())
     }) {
-        Ok(report) if report.touched_anything() => println!(
-            "bundled skills: {} written, {} updated, {} kept (edited locally)",
-            report.written.len(),
-            report.updated.len(),
-            report.kept_user_edited.len()
-        ),
+        Ok(report) if report.touched_anything() || !report.kept_user_edited.is_empty() => {
+            println!(
+                "bundled skills: {} written, {} updated, {} kept (edited locally)",
+                report.written.len(),
+                report.updated.len(),
+                report.kept_user_edited.len()
+            );
+        }
         Ok(_) => {}
         Err(error) => eprintln!("warning: could not release bundled skills: {error}"),
     }
@@ -264,6 +266,15 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         Ok(0) => {}
         Ok(count) => println!("indexed {count} skill(s) from {}", skills_dir.display()),
         Err(error) => tracing::warn!(error = %error, "failed to index skills"),
+    }
+    // Mark what came from the binary and what it needs. Runs after the sync, which is
+    // what creates the rows in the first place.
+    for (name, channel, bin, hash) in feilian_skills::bundled::metadata() {
+        if let Err(error) =
+            store.set_skill_source(&name, "bundled", channel.as_deref(), bin.as_deref(), &hash)
+        {
+            tracing::warn!(error = %error, skill = %name, "could not record bundled skill");
+        }
     }
     let model = feilian_gateway::ModelConfig::load(&home)?;
     let socket = home.join("feilian.sock");

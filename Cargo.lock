@@ -722,6 +722,7 @@ version = "0.0.0"
 dependencies = [
  "feilian-memory",
  "feilian-store",
+ "include_dir",
  "thiserror",
 ]
 
