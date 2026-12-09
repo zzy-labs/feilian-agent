@@ -636,7 +636,7 @@ dependencies = [
 name = "feilian-im"
 version = "0.0.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "feilian-client",
  "feilian-config",
  "feilian-exec",
@@ -772,7 +772,7 @@ name = "feilian-web"
 version = "0.0.0"
 dependencies = [
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "feilian-client",
  "feilian-config",
  "feilian-gateway",

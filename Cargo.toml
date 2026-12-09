@@ -81,7 +81,7 @@ etherparse = { version = "=0.21.1", default-features = false }
 hickory-proto = "=0.26.4"
 rustix = { version = "1", features = ["fs", "process", "thread"] }
 rand = "0.9"
-base64 = "0.22"
+base64 = "0.23"
 axum = { version = "0.8", features = ["ws"] }
 include_dir = "0.7"
 ring = "0.17"
