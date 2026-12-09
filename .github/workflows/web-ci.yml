@@ -17,7 +17,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           # The lockfile is written by pnpm 9+ (`lockfileVersion: '9.0'`); older
           # releases refuse to read it with `--frozen-lockfile`.
