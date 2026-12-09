@@ -140,6 +140,15 @@ struct BroadcastHub {
     watchers: HashMap<String, Vec<(u64, mpsc::UnboundedSender<String>)>>,
 }
 
+/// What the daemon can offer, as far as skills are concerned.
+#[derive(Debug, Clone, Default)]
+pub struct SkillEnv {
+    /// Configured channels, e.g. `["feishu", "telegram"]`.
+    pub channels: Vec<String>,
+    /// Binaries present on `PATH`, e.g. `["lark-cli"]`.
+    pub bins: Vec<String>,
+}
+
 pub struct Gateway {
     pub(crate) store: Arc<Store>,
     pub(crate) model: std::sync::RwLock<ModelConfig>,
@@ -169,6 +178,8 @@ pub struct Gateway {
     pub(crate) session_reads: std::sync::Mutex<HashMap<String, feilian_tools::ReadFileCache>>,
     /// Last reported input token count per session for budget-driven compaction.
     pub(crate) session_tokens: std::sync::Mutex<HashMap<String, u32>>,
+    /// Channels and binaries this daemon can use, for skill activation.
+    pub(crate) skill_env: SkillEnv,
 }
 
 impl Gateway {
@@ -210,6 +221,20 @@ impl Gateway {
     }
 
     /// Record the egress proxy so turns can route through it.
+    /// Declare which channels are configured and which binaries are on `PATH`, so skills
+    /// that cannot work here stay out of the prompt.
+    pub fn with_skill_env(mut self, env: SkillEnv) -> Self {
+        self.skill_env = env;
+        self
+    }
+
+    /// Skills the daemon can actually use right now.
+    pub(crate) fn active_skills(&self) -> Result<Vec<feilian_store::SkillRecord>> {
+        let channels: Vec<&str> = self.skill_env.channels.iter().map(String::as_str).collect();
+        let bins: Vec<&str> = self.skill_env.bins.iter().map(String::as_str).collect();
+        Ok(self.store.active_skills(&channels, &bins)?)
+    }
+
     /// Allow the daemon to name sessions from their first exchange.
     pub fn with_auto_title(mut self, enabled: bool) -> Self {
         self.auto_title = enabled;
@@ -224,6 +249,7 @@ impl Gateway {
     pub fn new(store: Arc<Store>, model: ModelConfig, workspace: impl Into<PathBuf>) -> Self {
         let judge = approver::auto_review_judge(&model);
         Self {
+            skill_env: SkillEnv::default(),
             auto_title: false,
             egress: None,
             store,

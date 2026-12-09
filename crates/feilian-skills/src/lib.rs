@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 
 use feilian_store::Store;
 
+pub mod bundled;
+
 pub mod manage;
 
 #[derive(Debug, thiserror::Error)]
@@ -46,6 +48,49 @@ pub struct ParsedSkill {
     pub frontmatter: String,
     /// Markdown after the frontmatter.
     pub body: String,
+    /// What the skill needs before it is worth showing the model.
+    pub requires: Requires,
+}
+
+/// Conditions a skill declares before it is useful.
+///
+/// A skill whose requirement is unmet is left out of the prompt index: an index line for a
+/// tool the user does not have costs tokens every turn and cannot be acted on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Requires {
+    /// Configuration channel, e.g. `feishu`.
+    pub channel: Option<String>,
+    /// Binary that must be on `PATH`, e.g. `lark-cli`.
+    pub bin: Option<String>,
+}
+
+/// Read the `requires:` block out of frontmatter.
+///
+/// Hand-parsed like the rest of the frontmatter: two fixed keys do not justify a YAML
+/// dependency, and the parser already refuses malformed files loudly.
+fn parse_requires(frontmatter: &str) -> Requires {
+    let mut requires = Requires::default();
+    let mut inside = false;
+    for line in frontmatter.lines() {
+        let trimmed = line.trim_end();
+        if trimmed.trim() == "requires:" {
+            inside = true;
+            continue;
+        }
+        if inside {
+            if !line.starts_with(' ') && !line.starts_with('\t') {
+                inside = false;
+                continue;
+            }
+            let entry = trimmed.trim();
+            if let Some(value) = entry.strip_prefix("channel:") {
+                requires.channel = Some(value.trim().trim_matches(['"', '\'']).to_owned());
+            } else if let Some(value) = entry.strip_prefix("bin:") {
+                requires.bin = Some(value.trim().trim_matches(['"', '\'']).to_owned());
+            }
+        }
+    }
+    requires
 }
 
 /// Parse a `SKILL.md`. `path` is only used for error messages.
@@ -90,11 +135,13 @@ pub fn parse(path: &Path, content: &str) -> Result<ParsedSkill> {
         .unwrap_or_default()
         .to_owned();
 
+    let requires = parse_requires(&frontmatter);
     Ok(ParsedSkill {
         name,
         description,
         frontmatter,
         body: lines.collect::<Vec<_>>().join("\n"),
+        requires,
     })
 }
 
@@ -142,6 +189,19 @@ pub fn sync(store: &Store, root: &Path) -> Result<usize> {
             &skill.description,
             &skill.frontmatter,
         )?;
+        // A bundled row's metadata belongs to the release that wrote it: overwriting it
+        // here would make a bundled skill look locally authored and lose its hash.
+        if skill.requires != Requires::default()
+            && store.skill_source(&skill.name)?.as_deref() != Some("bundled")
+        {
+            store.set_skill_source(
+                &skill.name,
+                "local",
+                skill.requires.channel.as_deref(),
+                skill.requires.bin.as_deref(),
+                "",
+            )?;
+        }
         indexed += 1;
     }
     Ok(indexed)

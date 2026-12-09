@@ -10,6 +10,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+include_dir.workspace = true
 feilian-memory.workspace = true
 feilian-store.workspace = true
 thiserror.workspace = true

@@ -372,7 +372,7 @@ impl Gateway {
         variant: feilian_prompts::Variant,
         model: &ModelConfig,
     ) {
-        let Ok(skills) = self.store.list_skills(true) else {
+        let Ok(skills) = self.active_skills() else {
             return;
         };
         if skills.is_empty() {

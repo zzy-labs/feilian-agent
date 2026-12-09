@@ -33,6 +33,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (3, include_str!("../migrations/003_im_bindings.sql")),
     (4, include_str!("../migrations/004_session_titles.sql")),
     (5, include_str!("../migrations/005_session_pin.sql")),
+    (6, include_str!("../migrations/006_skill_sources.sql")),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -99,6 +100,15 @@ pub struct SkillRecord {
     pub frontmatter: String,
     pub enabled: bool,
     pub updated_at: i64,
+    /// `bundled` when released from the binary, `local` when the user wrote it.
+    pub source: String,
+    /// Channel this skill needs configured before it is worth showing the model.
+    pub requires_channel: Option<String>,
+    /// Binary this skill needs on PATH.
+    pub requires_bin: Option<String>,
+    /// Hash of the content this row was last written with; a mismatch with the file on
+    /// disk means the user edited a bundled skill.
+    pub content_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -364,6 +374,70 @@ impl Store {
     }
 
     /// Insert or update a skill row. Re-scanning a directory must be idempotent.
+    /// Skills whose requirements the daemon can satisfy right now.
+    ///
+    /// Filtering happens in SQL rather than when the prompt is assembled so a disabled
+    /// channel costs nothing anywhere: the rows simply are not returned.
+    pub fn active_skills(&self, channels: &[&str], bins: &[&str]) -> Result<Vec<SkillRecord>> {
+        let mut skills = self.list_skills(true)?;
+        skills.retain(|skill| {
+            let channel_ok = match &skill.requires_channel {
+                None => true,
+                Some(channel) => channels.contains(&channel.as_str()),
+            };
+            let bin_ok = match &skill.requires_bin {
+                None => true,
+                Some(bin) => bins.contains(&bin.as_str()),
+            };
+            channel_ok && bin_ok
+        });
+        Ok(skills)
+    }
+
+    /// Where a skill came from: `bundled`, `local`, or `None` if it is unknown.
+    pub fn skill_source(&self, name: &str) -> Result<Option<String>> {
+        let conn = self.conn()?;
+        let source = conn
+            .query_row("SELECT source FROM skills WHERE name = ?1", [name], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(source)
+    }
+
+    /// The hash of the content we last released for this skill.
+    pub fn skill_hash(&self, name: &str) -> Result<Option<String>> {
+        let conn = self.conn()?;
+        let hash = conn
+            .query_row(
+                "SELECT content_hash FROM skills WHERE name = ?1",
+                [name],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(hash)
+    }
+
+    /// Record where a bundled skill's content came from, so a later release can tell an
+    /// untouched file from one the user edited.
+    pub fn set_skill_source(
+        &self,
+        name: &str,
+        source: &str,
+        channel: Option<&str>,
+        bin: Option<&str>,
+        content_hash: &str,
+    ) -> Result<()> {
+        let conn = self.conn()?;
+        conn.execute(
+            "UPDATE skills SET source = ?2, requires_channel = ?3, requires_bin = ?4,
+                               content_hash = ?5
+             WHERE name = ?1",
+            params![name, source, channel, bin, content_hash],
+        )?;
+        Ok(())
+    }
+
     pub fn upsert_skill(
         &self,
         name: &str,
@@ -389,7 +463,8 @@ impl Store {
         let conn = self.conn()?;
         let skill = conn
             .query_row(
-                "SELECT name, path, description, frontmatter, enabled, updated_at
+                "SELECT name, path, description, frontmatter, enabled, updated_at,
+                        source, requires_channel, requires_bin, content_hash
                  FROM skills WHERE name = ?1",
                 [name],
                 row_to_skill,
@@ -403,10 +478,12 @@ impl Store {
     pub fn list_skills(&self, enabled_only: bool) -> Result<Vec<SkillRecord>> {
         let conn = self.conn()?;
         let sql = if enabled_only {
-            "SELECT name, path, description, frontmatter, enabled, updated_at
+            "SELECT name, path, description, frontmatter, enabled, updated_at,
+                    source, requires_channel, requires_bin, content_hash
              FROM skills WHERE enabled = 1 ORDER BY name"
         } else {
-            "SELECT name, path, description, frontmatter, enabled, updated_at
+            "SELECT name, path, description, frontmatter, enabled, updated_at,
+                    source, requires_channel, requires_bin, content_hash
              FROM skills ORDER BY name"
         };
         let mut stmt = conn.prepare(sql)?;
@@ -598,6 +675,10 @@ fn row_to_skill(row: &rusqlite::Row<'_>) -> rusqlite::Result<SkillRecord> {
         frontmatter: row.get(3)?,
         enabled: row.get::<_, i64>(4)? != 0,
         updated_at: row.get(5)?,
+        source: row.get(6)?,
+        requires_channel: row.get(7)?,
+        requires_bin: row.get(8)?,
+        content_hash: row.get(9)?,
     })
 }
 
@@ -929,6 +1010,48 @@ mod cwd_migration_tests {
                 .migrate_placeholder_cwds(&[".", "", "auto"], "/home/user/feilian-working")
                 .expect("migrate"),
             0
+        );
+    }
+}
+
+#[cfg(test)]
+mod skill_activation_tests {
+    use super::Store;
+
+    fn record(store: &Store, name: &str, channel: Option<&str>, bin: Option<&str>) {
+        store
+            .upsert_skill(name, "/tmp/SKILL.md", "d", "{}")
+            .expect("upsert");
+        store
+            .set_skill_source(name, "bundled", channel, bin, "h")
+            .expect("source");
+    }
+
+    #[test]
+    fn skills_whose_requirements_are_unmet_are_not_returned() {
+        let dir = std::env::temp_dir().join(format!("skill-activate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let store = Store::open(dir.join("state.db")).expect("store");
+
+        record(&store, "always", None, None);
+        record(&store, "needs-feishu", Some("feishu"), Some("lark-cli"));
+        record(&store, "needs-cli", None, Some("lark-cli"));
+
+        let names = |store: &Store, channels: &[&str], bins: &[&str]| -> Vec<String> {
+            store
+                .active_skills(channels, bins)
+                .expect("active")
+                .into_iter()
+                .map(|skill| skill.name)
+                .collect()
+        };
+
+        assert_eq!(names(&store, &[], &[]), vec!["always"]);
+        assert_eq!(names(&store, &["feishu"], &[]), vec!["always"]);
+        assert_eq!(
+            names(&store, &["feishu"], &["lark-cli"]),
+            vec!["always", "needs-cli", "needs-feishu"]
         );
     }
 }

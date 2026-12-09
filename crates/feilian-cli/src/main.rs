@@ -202,6 +202,37 @@ async fn daemon_reachable(socket: &std::path::Path) -> bool {
     tokio::net::UnixStream::connect(socket).await.is_ok()
 }
 
+/// Which channels and binaries this machine can actually use.
+///
+/// Skills that need a channel or a binary are hidden from the prompt when it is missing:
+/// an index line the model cannot act on costs tokens every turn.
+fn skill_env(home: &std::path::Path) -> feilian_gateway::SkillEnv {
+    let mut channels = Vec::new();
+    if feilian_config::resolve_feishu(home)
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        channels.push("feishu".to_owned());
+    }
+    if feilian_config::resolve_telegram(home)
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        channels.push("telegram".to_owned());
+    }
+
+    let mut bins = Vec::new();
+    let found = std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("lark-cli").is_file()));
+    if found {
+        bins.push("lark-cli".to_owned());
+    }
+
+    feilian_gateway::SkillEnv { channels, bins }
+}
+
 async fn serve() -> Result<(), Box<dyn Error>> {
     let home = feilian_home();
     std::fs::create_dir_all(&home)?;
@@ -212,6 +243,23 @@ async fn serve() -> Result<(), Box<dyn Error>> {
 
     // Index the skills directory once at startup so turn assembly stays cheap.
     let skills_dir = home.join("skills");
+    match feilian_skills::bundled::release(&skills_dir, &|name| {
+        store
+            .skill_source(name)
+            .ok()
+            .flatten()
+            .filter(|source| source == "bundled")
+            .and_then(|_| store.skill_hash(name).ok().flatten())
+    }) {
+        Ok(report) if report.touched_anything() => println!(
+            "bundled skills: {} written, {} updated, {} kept (edited locally)",
+            report.written.len(),
+            report.updated.len(),
+            report.kept_user_edited.len()
+        ),
+        Ok(_) => {}
+        Err(error) => eprintln!("warning: could not release bundled skills: {error}"),
+    }
     match feilian_skills::sync(&store, &skills_dir) {
         Ok(0) => {}
         Ok(count) => println!("indexed {count} skill(s) from {}", skills_dir.display()),
@@ -263,7 +311,8 @@ async fn serve() -> Result<(), Box<dyn Error>> {
             // Naming a conversation is a daemon behaviour, so it is switched on
             // here rather than inside the gateway: a test harness must not fire
             // background model calls it did not ask for.
-            .with_auto_title(feilian_config::auto_title(&home)),
+            .with_auto_title(feilian_config::auto_title(&home))
+            .with_skill_env(skill_env(&home)),
     );
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
 
