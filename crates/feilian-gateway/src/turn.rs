@@ -158,6 +158,7 @@ impl Gateway {
                 .unwrap_or_else(|| "sh".to_owned()),
             workspace: workspace.display().to_string(),
             model: model.model.clone(),
+            sandbox: self.sandbox_summary(),
             persona: feilian_config::read_persona(),
         };
 

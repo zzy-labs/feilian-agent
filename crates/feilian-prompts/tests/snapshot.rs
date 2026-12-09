@@ -20,6 +20,7 @@ fn context() -> PromptContext {
         shell: "bash".to_owned(),
         workspace: "/home/dev/project".to_owned(),
         model: "feilian-snapshot".to_owned(),
+        sandbox: "network enabled; egress unrestricted".to_owned(),
     }
 }
 
