@@ -51,7 +51,13 @@ pub enum Request {
         interactive: Option<bool>,
     },
     /// Run one turn. Events stream back on the same connection while it runs.
-    TurnStart { session_id: String, prompt: String },
+    TurnStart {
+        session_id: String,
+        prompt: String,
+        /// Optional staged multimodal attachments (metadata only; no inline base64).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attachments: Option<Vec<Attachment>>,
+    },
     /// Messages of a session, oldest first. Used to rebuild a transcript after
     /// a restart; the event log only carries deltas.
     SessionMessages { session_id: String },
@@ -439,6 +445,32 @@ pub struct ImBindingInfo {
     pub updated_at: i64,
 }
 
+/// Category of a staged multimodal attachment carried on `TurnStart`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentKind {
+    Image,
+    Audio,
+    File,
+    Video,
+}
+
+/// Metadata for a staged attachment; binary payloads stay on disk, never on the wire.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub kind: AttachmentKind,
+    pub path: String,
+    pub mime_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
 /// A session as a client sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionInfo {
@@ -660,11 +692,35 @@ mod tests {
         let request = Request::TurnStart {
             session_id: "s1".to_owned(),
             prompt: "hi".to_owned(),
+            attachments: None,
         };
         let encoded = serde_json::to_string(&request).expect("encode");
         assert!(encoded.contains("\"method\":\"turn_start\""));
+        assert!(!encoded.contains("attachments"));
         let decoded: Request = serde_json::from_str(&encoded).expect("decode");
         assert_eq!(decoded, request);
+
+        let legacy: Request =
+            serde_json::from_str(r#"{"method":"turn_start","session_id":"s1","prompt":"hi"}"#)
+                .expect("decode legacy turn_start");
+        assert_eq!(legacy, request);
+
+        let with_media = Request::TurnStart {
+            session_id: "s1".to_owned(),
+            prompt: "describe".to_owned(),
+            attachments: Some(vec![Attachment {
+                kind: AttachmentKind::Image,
+                path: "/tmp/a.png".to_owned(),
+                mime_type: "image/png".to_owned(),
+                file_name: Some("a.png".to_owned()),
+                size_bytes: Some(42),
+                transcript: None,
+                duration_ms: None,
+            }]),
+        };
+        let enc_media = serde_json::to_string(&with_media).expect("encode media");
+        let dec_media: Request = serde_json::from_str(&enc_media).expect("decode media");
+        assert_eq!(dec_media, with_media);
     }
 
     #[test]

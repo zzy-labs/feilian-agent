@@ -128,6 +128,7 @@ pub enum InboundEvent {
         sender_aliases: Vec<String>,
         sender_name: String,
         text: String,
+        attachments: Vec<feilian_protocol::Attachment>,
         bot_mentioned: bool,
         new_topic_requested: bool,
     },

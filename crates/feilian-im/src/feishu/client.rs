@@ -529,4 +529,77 @@ impl FeishuClient {
         }
         Ok(())
     }
+
+    /// Stream an inbound message resource (`type=image` or `type=file`) up to `max_bytes`.
+    pub async fn download_message_resource(
+        &self,
+        message_id: &str,
+        file_key: &str,
+        resource_type: &str,
+        max_bytes: usize,
+    ) -> Result<(Vec<u8>, Option<String>)> {
+        if resource_type != "image" && resource_type != "file" {
+            return Err(ImError::Protocol(format!(
+                "invalid Feishu resource type `{resource_type}`; expected image or file"
+            )));
+        }
+        crate::feishu::media::validate_resource_id(message_id)?;
+        crate::feishu::media::validate_resource_id(file_key)?;
+
+        let url = format!(
+            "{}/open-apis/im/v1/messages/{message_id}/resources/{file_key}?type={resource_type}",
+            self.base_url
+        );
+        for attempt in 0..2 {
+            let token = self.tenant_token(attempt > 0).await?;
+            let mut resp = self.http.get(&url).bearer_auth(token).send().await?;
+            let status = resp.status();
+            let content_type = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(ToOwned::to_owned);
+            let is_json = content_type
+                .as_deref()
+                .is_some_and(|ct| ct.to_ascii_lowercase().contains("application/json"));
+            if !status.is_success() || is_json {
+                let raw: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+                let code = raw
+                    .get("code")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(i64::from(status.as_u16()));
+                if attempt == 0 && matches!(code, 99991661 | 99991663 | 99991664 | 99991668) {
+                    continue;
+                }
+                let msg = raw
+                    .get("msg")
+                    .and_then(Value::as_str)
+                    .unwrap_or("resource download failed");
+                return Err(ImError::PlatformApi {
+                    platform: "feishu",
+                    code,
+                    message: msg.to_owned(),
+                });
+            }
+
+            if let Some(len) = resp.content_length()
+                && len > max_bytes as u64
+            {
+                return Err(ImError::Protocol(format!(
+                    "media resource exceeds {max_bytes} byte limit"
+                )));
+            }
+            let mut buf = Vec::new();
+            while let Some(chunk) = resp.chunk().await? {
+                if buf.len().saturating_add(chunk.len()) > max_bytes {
+                    return Err(ImError::Protocol(format!(
+                        "media resource exceeds {max_bytes} byte limit"
+                    )));
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            return Ok((buf, content_type));
+        }
+        Err(ImError::Protocol("exhausted token retry loop".to_owned()))
+    }
 }

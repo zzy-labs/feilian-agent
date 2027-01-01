@@ -5,6 +5,7 @@ pub mod card_builder;
 pub mod client;
 pub mod emoticons;
 mod inbound;
+pub mod media;
 pub mod proto;
 pub mod stream;
 
@@ -386,6 +387,7 @@ impl ImAdapter for FeishuAdapter {
                 anchor.clone(),
                 FeishuStreamConfig {
                     streaming: self.cfg.streaming,
+                    show_thinking: self.cfg.show_thinking,
                     show_tool_timeline: self.cfg.show_tool_timeline,
                     throttle: Duration::from_millis(self.cfg.throttle_ms),
                     typing_reaction: self.cfg.typing_reaction,

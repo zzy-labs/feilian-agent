@@ -175,7 +175,8 @@ impl GatewaySubagentRunner {
         let max_steps = model.max_steps.clamp(1, 25);
 
         let mut agent = Agent::new(
-            feilian_provider::ModelClient::new(model.wire, &model.base_url, &model.api_key),
+            feilian_provider::ModelClient::new(model.wire, &model.base_url, &model.api_key)
+                .with_gemini_options(crate::gemini_options(&model.gemini)),
             registry,
             Arc::clone(&self.gateway.store),
             &self.parent_workspace,

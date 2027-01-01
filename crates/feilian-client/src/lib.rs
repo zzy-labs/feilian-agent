@@ -7,8 +7,8 @@
 use std::path::{Path, PathBuf};
 
 use feilian_protocol::{
-    MemorySnapshot, PROTOCOL_VERSION, Request, Response, ServerEvent, SessionInfo, SkillDetail,
-    SkillSummary, WebSettingsUpdate, WebSettingsView,
+    Attachment, MemorySnapshot, PROTOCOL_VERSION, Request, Response, ServerEvent, SessionInfo,
+    SkillDetail, SkillSummary, WebSettingsUpdate, WebSettingsView,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -331,9 +331,22 @@ impl Client {
         prompt: &str,
         events: mpsc::UnboundedSender<ServerEvent>,
     ) -> Result<feilian_protocol::TurnSummary> {
+        self.run_turn_with_attachments(session_id, prompt, Vec::new(), events)
+            .await
+    }
+
+    /// Start a turn carrying staged multimodal attachments.
+    pub async fn run_turn_with_attachments(
+        &mut self,
+        session_id: &str,
+        prompt: &str,
+        attachments: Vec<Attachment>,
+        events: mpsc::UnboundedSender<ServerEvent>,
+    ) -> Result<feilian_protocol::TurnSummary> {
         self.send(Request::TurnStart {
             session_id: session_id.to_owned(),
             prompt: prompt.to_owned(),
+            attachments: (!attachments.is_empty()).then_some(attachments),
         })
         .await?;
 

@@ -50,6 +50,7 @@ fn test_model(llm_base_url: &str, home: &Path) -> ModelConfig {
         home: Some(home.to_path_buf()),
         memory_budgets: feilian_memory::MemoryBudgets::default(),
         hooks: HooksSection::default(),
+        gemini: feilian_config::GeminiSection::default(),
     }
 }
 
@@ -394,6 +395,7 @@ async fn web_e2e_access_jwt_csrf_tui_session_join_and_mutations() {
         Request::TurnStart {
             session_id: tui_session.id.clone(),
             prompt: "Hello from browser".to_owned(),
+            attachments: None,
         },
     )
     .await;

@@ -110,6 +110,7 @@ impl<P: Provider> Agent<P> {
             model: self.model.clone(),
             messages: vec![Message::User {
                 content: prompt.text(),
+                attachments: Vec::new(),
             }],
             ..LlmRequest::default()
         };
@@ -204,7 +205,22 @@ fn estimate_tokens(messages: &[&feilian_store::Message]) -> u32 {
 
 fn message_char_len(msg: &Message) -> usize {
     match msg {
-        Message::System { content } | Message::User { content } => content.len(),
+        Message::System { content } => content.len(),
+        Message::User {
+            content,
+            attachments,
+        } => {
+            content.len()
+                + attachments
+                    .iter()
+                    .map(|a| {
+                        a.path.len()
+                            + a.mime_type.len()
+                            + a.file_name.as_ref().map_or(0, String::len)
+                            + a.transcript.as_ref().map_or(0, String::len)
+                    })
+                    .sum::<usize>()
+        }
         Message::Assistant {
             content,
             tool_calls,
@@ -229,6 +245,7 @@ mod tests {
         let mut history = vec![
             Message::User {
                 content: "go".to_owned(),
+                attachments: Vec::new(),
             },
             Message::Tool {
                 tool_call_id: "t1".to_owned(),

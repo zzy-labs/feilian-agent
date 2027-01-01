@@ -13,11 +13,18 @@ pub const EL_MD_BODY: &str = "md_body";
 pub const EL_ACTION_BAR: &str = "action_bar";
 
 /// Initial CardKit v1 streaming card with live status line, body element, and Stop button.
-pub fn build_streaming_card(session_id: &str, chat_id: &str, thread_id: &str, lang: &str) -> Value {
-    let status = if lang == "zh" {
-        "🤔 正在思考..."
-    } else {
-        "🤔 Thinking..."
+pub fn build_streaming_card(
+    session_id: &str,
+    chat_id: &str,
+    thread_id: &str,
+    lang: &str,
+    show_thinking: bool,
+) -> Value {
+    let status = match (lang, show_thinking) {
+        ("zh", true) => "🤔 正在思考...",
+        ("zh", false) => "⏳ 处理中...",
+        (_, true) => "🤔 Thinking...",
+        (_, false) => "⏳ Working...",
     };
     let summary = if lang == "zh" {
         "⏳ 正在生成..."

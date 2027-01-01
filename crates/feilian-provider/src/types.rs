@@ -9,6 +9,35 @@ pub struct SystemBlock {
     pub cacheable: bool,
 }
 
+/// Category of a staged multimodal attachment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaKind {
+    Image,
+    Audio,
+    File,
+    Video,
+}
+
+/// Metadata-only attachment record stored with `Message::User`.
+///
+/// Raw bytes remain on disk and are base64-encoded on demand during wire
+/// serialization so SQLite never accumulates binary blobs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaAttachment {
+    pub kind: MediaKind,
+    pub path: String,
+    pub mime_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
 /// A message in the conversation.
 ///
 /// The shape mirrors what every supported wire needs, not any single vendor's
@@ -22,6 +51,8 @@ pub enum Message {
     },
     User {
         content: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<MediaAttachment>,
     },
     Assistant {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -42,6 +73,9 @@ pub struct ToolCall {
     pub name: String,
     /// Raw JSON string as produced by the model. Parsed by the tool layer, not here.
     pub arguments: String,
+    /// Verbatim Gemini `thoughtSignature` echoed back on subsequent turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought_signature: Option<String>,
 }
 
 /// Tool exposure sent to the model.
@@ -79,6 +113,7 @@ pub enum ProviderEvent {
         id: Option<String>,
         name: Option<String>,
         arguments: Option<String>,
+        thought_signature: Option<String>,
     },
     Usage {
         input_tokens: u32,

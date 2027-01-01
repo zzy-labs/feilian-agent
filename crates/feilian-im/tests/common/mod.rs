@@ -65,6 +65,9 @@ pub struct CapturedRequest {
 #[derive(Default)]
 pub struct MockState {
     pub requests: Vec<CapturedRequest>,
+    pub llm_bodies: Vec<Value>,
+    pub resources: std::collections::HashMap<String, (Vec<u8>, String)>,
+    pub stt_reply: Option<String>,
     pub llm_queue: VecDeque<MockLlmReply>,
     pub cardkit_create_count: usize,
     pub reactions_added: Vec<String>,
@@ -297,11 +300,79 @@ async fn handle_http_conn(
     notify: Arc<Notify>,
     ws_url: String,
 ) -> std::io::Result<()> {
-    let Some((mut stream, method, path, body_val)) = read_http_request(stream).await? else {
+    let Some((mut stream, method, full_path, path, body_val, key_hdr)) =
+        read_http_request(stream).await?
+    else {
         return Ok(());
     };
     if path == "/llm/chat/completions" {
+        state.lock().expect("state").llm_bodies.push(body_val);
         return respond_llm_sse(&mut stream, &state).await;
+    }
+    if path.contains(":streamGenerateContent") {
+        {
+            let mut st = state.lock().expect("state");
+            st.llm_bodies.push(body_val);
+            st.requests.push(CapturedRequest {
+                method,
+                path: full_path,
+                body: json!({ "x_goog_api_key": key_hdr }),
+            });
+        }
+        return respond_llm_sse(&mut stream, &state).await;
+    }
+    if path.contains(":generateContent") {
+        let transcript = {
+            let mut st = state.lock().expect("state");
+            st.requests.push(CapturedRequest {
+                method,
+                path: full_path,
+                body: json!({ "x_goog_api_key": key_hdr, "payload": body_val }),
+            });
+            st.stt_reply
+                .clone()
+                .unwrap_or_else(|| "mock transcript".to_owned())
+        };
+        let encoded = json!({
+            "candidates": [{ "content": { "parts": [{ "text": transcript }] } }]
+        })
+        .to_string();
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{encoded}",
+            encoded.len()
+        );
+        stream.write_all(resp.as_bytes()).await?;
+        return stream.flush().await;
+    }
+    if method == "GET" && path.contains("/resources/") {
+        let key = path.rsplit('/').next().unwrap_or_default().to_owned();
+        let maybe_res = {
+            let mut st = state.lock().expect("state");
+            st.requests.push(CapturedRequest {
+                method,
+                path: full_path,
+                body: json!({}),
+            });
+            st.resources.get(&key).cloned()
+        };
+        notify.notify_waiters();
+        let (status_line, ctype, bytes) = match maybe_res {
+            Some((b, ct)) => ("200 OK", ct, b),
+            None => (
+                "404 Not Found",
+                "application/json".to_owned(),
+                json!({ "code": 234001, "msg": "not found" })
+                    .to_string()
+                    .into_bytes(),
+            ),
+        };
+        let head = format!(
+            "HTTP/1.1 {status_line}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            bytes.len()
+        );
+        stream.write_all(head.as_bytes()).await?;
+        stream.write_all(&bytes).await?;
+        return stream.flush().await;
     }
 
     let response_json = record_feishu_api_call(&state, &method, &path, &body_val, &ws_url);
@@ -317,9 +388,9 @@ async fn handle_http_conn(
     Ok(())
 }
 
-async fn read_http_request(
-    stream: TcpStream,
-) -> std::io::Result<Option<(TcpStream, String, String, Value)>> {
+type ParsedHttp = (TcpStream, String, String, String, Value, Option<String>);
+
+async fn read_http_request(stream: TcpStream) -> std::io::Result<Option<ParsedHttp>> {
     let mut reader = BufReader::new(stream);
     let mut req_line = String::new();
     if reader.read_line(&mut req_line).await? == 0 {
@@ -335,6 +406,7 @@ async fn read_http_request(
         .to_owned();
 
     let mut content_len = 0_usize;
+    let mut key_hdr = None;
     loop {
         let mut hdr = String::new();
         reader.read_line(&mut hdr).await?;
@@ -342,10 +414,12 @@ async fn read_http_request(
         if trimmed.is_empty() {
             break;
         }
-        if let Some((k, v)) = trimmed.split_once(':')
-            && k.trim().eq_ignore_ascii_case("content-length")
-        {
-            content_len = v.trim().parse::<usize>().unwrap_or(0);
+        if let Some((k, v)) = trimmed.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                content_len = v.trim().parse::<usize>().unwrap_or(0);
+            } else if k.trim().eq_ignore_ascii_case("x-goog-api-key") {
+                key_hdr = Some(v.trim().to_owned());
+            }
         }
     }
 
@@ -354,7 +428,14 @@ async fn read_http_request(
         reader.read_exact(&mut body_bytes).await?;
     }
     let body_val: Value = serde_json::from_slice(&body_bytes).unwrap_or_else(|_| json!({}));
-    Ok(Some((reader.into_inner(), method, path, body_val)))
+    Ok(Some((
+        reader.into_inner(),
+        method,
+        full_path,
+        path,
+        body_val,
+        key_hdr,
+    )))
 }
 
 async fn respond_llm_sse(
@@ -474,13 +555,25 @@ pub fn sse_tool_call_reply(name: &str, args: &Value) -> String {
     format!("data: {chunk}\n\ndata: [DONE]\n\n")
 }
 
-fn test_model(http_base: &str, home: &Path) -> ModelConfig {
+fn test_model(http_base: &str, home: &Path, wire: WireKind) -> ModelConfig {
+    let (provider, base_url, model) = match wire {
+        WireKind::Gemini => (
+            "gemini".to_owned(),
+            format!("{http_base}/v1beta"),
+            "gemini-helium".to_owned(),
+        ),
+        _ => (
+            "deepseek".to_owned(),
+            format!("{http_base}/llm"),
+            "deepseek-flash".to_owned(),
+        ),
+    };
     ModelConfig {
-        provider: "deepseek".to_owned(),
-        wire: WireKind::ChatCompletions,
-        base_url: format!("{http_base}/llm"),
+        provider,
+        wire,
+        base_url,
         api_key: "test-key".to_owned(),
-        model: "deepseek-flash".to_owned(),
+        model,
         context_window: 128_000,
         approval_mode: ApprovalMode::Default,
         allow_rules: Vec::new(),
@@ -497,6 +590,7 @@ fn test_model(http_base: &str, home: &Path) -> ModelConfig {
         home: Some(home.to_path_buf()),
         memory_budgets: feilian_memory::MemoryBudgets::default(),
         hooks: HooksSection::default(),
+        gemini: feilian_config::GeminiSection::default(),
     }
 }
 
@@ -649,10 +743,23 @@ pub async fn boot_stack(
     tokio::task::JoinHandle<()>,
     tokio::task::JoinHandle<()>,
 ) {
+    boot_stack_with_wire(dir, mock, allowed_users, WireKind::ChatCompletions).await
+}
+
+pub async fn boot_stack_with_wire(
+    dir: &Path,
+    mock: &MockHarness,
+    allowed_users: Vec<&str>,
+    wire: WireKind,
+) -> (
+    watch::Sender<bool>,
+    tokio::task::JoinHandle<()>,
+    tokio::task::JoinHandle<()>,
+) {
     let db_path = dir.join("state.db");
     let sock_path = dir.join("feilian.sock");
     let store = Arc::new(Store::open(&db_path).expect("open store"));
-    let model = test_model(&mock.http_base, dir);
+    let model = test_model(&mock.http_base, dir, wire);
     let gateway = Arc::new(Gateway::new(store, model, dir));
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let (ready_tx, ready_rx) = oneshot::channel();

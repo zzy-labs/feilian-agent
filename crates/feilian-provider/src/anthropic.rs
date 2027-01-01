@@ -8,7 +8,8 @@
 use serde_json::{Value, json};
 
 use crate::Result;
-use crate::types::{LlmRequest, Message, ProviderEvent, SystemBlock};
+use crate::media::{InlineMedia, MediaBudget, fallback_note, load_inline_media};
+use crate::types::{LlmRequest, MediaAttachment, MediaKind, Message, ProviderEvent, SystemBlock};
 
 const DEFAULT_MAX_TOKENS: u32 = 8192;
 
@@ -17,6 +18,7 @@ pub fn request_body(request: &LlmRequest) -> Value {
     let mut system_blocks: Vec<SystemBlock> = request.system_blocks.clone();
     let mut messages = Vec::with_capacity(request.messages.len());
     let mut pending_tool_results: Vec<Value> = Vec::new();
+    let mut budget = MediaBudget::default();
 
     for message in &request.messages {
         match message {
@@ -48,9 +50,22 @@ pub fn request_body(request: &LlmRequest) -> Value {
                     "content": content,
                 }));
             }
-            Message::User { content } => {
+            Message::User {
+                content,
+                attachments,
+            } if attachments.is_empty() => {
                 flush_tool_results(&mut pending_tool_results, &mut messages);
                 messages.push(json!({ "role": "user", "content": content }));
+            }
+            Message::User {
+                content,
+                attachments,
+            } => {
+                flush_tool_results(&mut pending_tool_results, &mut messages);
+                messages.push(json!({
+                    "role": "user",
+                    "content": user_content_blocks(content, attachments, &mut budget),
+                }));
             }
             Message::Assistant {
                 content,
@@ -129,6 +144,47 @@ pub fn request_body(request: &LlmRequest) -> Value {
     }
 
     body
+}
+
+fn user_content_blocks(
+    content: &str,
+    attachments: &[MediaAttachment],
+    budget: &mut MediaBudget,
+) -> Vec<Value> {
+    let mut blocks = Vec::new();
+    if !content.is_empty() {
+        blocks.push(json!({ "type": "text", "text": content }));
+    }
+    for attachment in attachments {
+        if attachment.kind == MediaKind::Image {
+            match load_inline_media(attachment, budget) {
+                InlineMedia::Bytes {
+                    mime_type,
+                    data_b64,
+                } => blocks.push(json!({
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": mime_type,
+                        "data": data_b64,
+                    },
+                })),
+                InlineMedia::Unavailable { reason } => blocks.push(json!({
+                    "type": "text",
+                    "text": fallback_note(attachment, Some(&reason)),
+                })),
+            }
+        } else {
+            blocks.push(json!({
+                "type": "text",
+                "text": fallback_note(attachment, None),
+            }));
+        }
+    }
+    if blocks.is_empty() {
+        blocks.push(json!({ "type": "text", "text": "" }));
+    }
+    blocks
 }
 
 fn flush_tool_results(pending: &mut Vec<Value>, messages: &mut Vec<Value>) {
@@ -212,6 +268,7 @@ impl AnthropicStreamDecoder {
                         id,
                         name,
                         arguments: None,
+                        thought_signature: None,
                     });
                 }
             }
@@ -245,6 +302,7 @@ impl AnthropicStreamDecoder {
                                 id: None,
                                 name: None,
                                 arguments: Some(partial.to_owned()),
+                                thought_signature: None,
                             });
                         }
                     }
@@ -318,6 +376,7 @@ mod tests {
             messages: vec![
                 Message::User {
                     content: "read a and b".to_owned(),
+                    attachments: Vec::new(),
                 },
                 Message::Assistant {
                     content: None,
@@ -326,11 +385,13 @@ mod tests {
                             id: "t1".to_owned(),
                             name: "read_file".to_owned(),
                             arguments: r#"{"path":"a"}"#.to_owned(),
+                            thought_signature: None,
                         },
                         crate::ToolCall {
                             id: "t2".to_owned(),
                             name: "read_file".to_owned(),
                             arguments: r#"{"path":"b"}"#.to_owned(),
+                            thought_signature: None,
                         },
                     ],
                 },
@@ -399,6 +460,7 @@ mod tests {
                     id,
                     name,
                     arguments,
+                    ..
                 } => assembler.push(index, id.as_deref(), name.as_deref(), arguments.as_deref()),
                 ProviderEvent::Usage {
                     input_tokens,
@@ -423,5 +485,48 @@ mod tests {
         assert_eq!(calls[0].id, "toolu_1");
         assert_eq!(calls[0].name, "read_file");
         assert_eq!(calls[0].arguments, r#"{"path":"README.md"}"#);
+    }
+
+    #[test]
+    fn encodes_image_blocks_and_keeps_plain_string_when_empty() {
+        let dir = std::env::temp_dir().join(format!("feilian-ant-media-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let img = dir.join("pic.webp");
+        std::fs::write(&img, b"RIFFwebp").expect("write");
+
+        let plain = request_body(&LlmRequest {
+            model: "anthropic-test-model".to_owned(),
+            messages: vec![Message::User {
+                content: "hi".to_owned(),
+                attachments: Vec::new(),
+            }],
+            ..LlmRequest::default()
+        });
+        assert_eq!(plain["messages"][0]["content"], "hi");
+
+        let rich = request_body(&LlmRequest {
+            model: "anthropic-test-model".to_owned(),
+            messages: vec![Message::User {
+                content: "describe".to_owned(),
+                attachments: vec![MediaAttachment {
+                    kind: MediaKind::Image,
+                    path: img.display().to_string(),
+                    mime_type: "image/webp".to_owned(),
+                    file_name: Some("pic.webp".to_owned()),
+                    size_bytes: Some(8),
+                    transcript: None,
+                    duration_ms: None,
+                }],
+            }],
+            ..LlmRequest::default()
+        });
+        let blocks = rich["messages"][0]["content"].as_array().expect("blocks");
+        assert_eq!(blocks[0]["type"], "text");
+        assert_eq!(blocks[1]["type"], "image");
+        assert_eq!(blocks[1]["source"]["type"], "base64");
+        assert_eq!(blocks[1]["source"]["media_type"], "image/webp");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

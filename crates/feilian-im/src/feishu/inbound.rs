@@ -1,7 +1,8 @@
-//! Inbound Feishu message & card action parsing helpers.
+//! Inbound Feishu message, media, mixed-post, and card action parsing helpers.
 
 use std::collections::HashMap;
 
+use feilian_protocol::Attachment;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
@@ -10,6 +11,15 @@ use crate::adapter::{
     SyncCardAnswer,
 };
 use crate::feishu::FeishuAdapter;
+use crate::feishu::media::{
+    FeishuMediaItem, MAX_FEISHU_MEDIA_BYTES, sniff_mime_and_ext, stage_media_bytes,
+};
+
+struct ExtractedContent {
+    text: String,
+    media: Vec<FeishuMediaItem>,
+    post_bot_mentioned: bool,
+}
 
 impl FeishuAdapter {
     pub(super) async fn dispatch_message_envelope(
@@ -62,16 +72,20 @@ impl FeishuAdapter {
         let mentions = parse_mentions(message.get("mentions"), &bot_open_id);
         let msg_type = str_at(message, "/message_type");
         let raw_content = str_at(message, "/content");
-        let raw_text = extract_message_text(&msg_type, &raw_content);
-        let cleaned_text = clean_mentions(&raw_text, &mentions);
-        let bot_mentioned = mentions.iter().any(|m| m.is_bot);
+        let extracted = extract_message_content(&msg_type, &raw_content, &bot_open_id);
+        let cleaned_text = clean_mentions(&extracted.text, &mentions);
+        let bot_mentioned = mentions.iter().any(|m| m.is_bot) || extracted.post_bot_mentioned;
 
         if chat_kind != ChatKind::Dm && self.cfg.mention_only_in_groups && !bot_mentioned {
             return;
         }
 
-        let (final_text, new_topic_requested) = strip_new_topic_trigger(&cleaned_text);
-        if final_text.is_empty() {
+        let (text_body, new_topic_requested) = strip_new_topic_trigger(&cleaned_text);
+        let (attachments, media_notes) = self
+            .download_and_stage_media(&chat_id, &message_id, &extracted.media)
+            .await;
+        let final_text = append_media_notes(&text_body, &media_notes);
+        if final_text.is_empty() && attachments.is_empty() {
             return;
         }
 
@@ -104,10 +118,87 @@ impl FeishuAdapter {
             sender_aliases,
             sender_name: primary_sender,
             text: final_text,
+            attachments,
             bot_mentioned,
             new_topic_requested,
         };
         let _ = ingress.send(event).await;
+    }
+
+    async fn download_and_stage_media(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        items: &[FeishuMediaItem],
+    ) -> (Vec<Attachment>, Vec<String>) {
+        let mut attachments = Vec::new();
+        let mut notes = Vec::new();
+        if items.is_empty() {
+            return (attachments, notes);
+        }
+        let staging_root = self.cfg.home.join("im-staging");
+        for (idx, item) in items.iter().enumerate() {
+            if message_id.is_empty() {
+                notes.push(format!("[Attached {}: missing message id]", item.label()));
+                continue;
+            }
+            let fetched = self
+                .client
+                .download_message_resource(
+                    message_id,
+                    item.file_key(),
+                    item.resource_type(),
+                    MAX_FEISHU_MEDIA_BYTES,
+                )
+                .await;
+            let (bytes, content_type) = match fetched {
+                Ok(pair) => pair,
+                Err(err) => {
+                    tracing::warn!(
+                        message_id = %message_id,
+                        label = item.label(),
+                        error = %err,
+                        "feishu media download failed"
+                    );
+                    notes.push(format!("[Attached {}: download failed]", item.label()));
+                    continue;
+                }
+            };
+            let kind = item.attachment_kind();
+            let (mime_type, ext) =
+                sniff_mime_and_ext(content_type.as_deref(), &bytes, item.file_name(), kind);
+            let staged = stage_media_bytes(
+                &staging_root,
+                chat_id,
+                message_id,
+                idx,
+                item.file_name(),
+                &ext,
+                &bytes,
+            )
+            .await;
+            match staged {
+                Ok(path) => {
+                    attachments.push(Attachment {
+                        kind,
+                        path: path.display().to_string(),
+                        mime_type,
+                        file_name: item
+                            .file_name()
+                            .map(ToOwned::to_owned)
+                            .or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned())),
+                        size_bytes: Some(bytes.len() as u64),
+                        transcript: None,
+                        duration_ms: item.duration_ms(),
+                    });
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "feishu media staging write failed");
+                    notes.push(format!("[Attached {}: staging failed]", item.label()));
+                }
+            }
+        }
+        (attachments, notes)
     }
 
     pub(super) fn parse_card_action(
@@ -237,28 +328,90 @@ fn clean_mentions(text: &str, mentions: &[MentionRef]) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn extract_message_text(msg_type: &str, raw_content: &str) -> String {
+fn extract_message_content(
+    msg_type: &str,
+    raw_content: &str,
+    bot_open_id: &str,
+) -> ExtractedContent {
     let Ok(parsed) = serde_json::from_str::<Value>(raw_content) else {
-        return raw_content.to_owned();
+        return ExtractedContent {
+            text: raw_content.to_owned(),
+            media: Vec::new(),
+            post_bot_mentioned: false,
+        };
     };
     match msg_type {
-        "text" => parsed
-            .get("text")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        "post" => flatten_post_payload(&parsed),
-        _ => String::new(),
+        "text" => ExtractedContent {
+            text: opt_non_empty(&parsed, "text").unwrap_or_default(),
+            media: Vec::new(),
+            post_bot_mentioned: false,
+        },
+        "image" => ExtractedContent {
+            text: String::new(),
+            media: opt_non_empty(&parsed, "image_key")
+                .into_iter()
+                .map(|image_key| FeishuMediaItem::Image { image_key })
+                .collect(),
+            post_bot_mentioned: false,
+        },
+        "audio" => ExtractedContent {
+            text: String::new(),
+            media: opt_non_empty(&parsed, "file_key")
+                .into_iter()
+                .map(|file_key| FeishuMediaItem::Audio {
+                    file_key,
+                    duration_ms: parsed.get("duration").and_then(Value::as_u64),
+                })
+                .collect(),
+            post_bot_mentioned: false,
+        },
+        "file" => ExtractedContent {
+            text: String::new(),
+            media: opt_non_empty(&parsed, "file_key")
+                .into_iter()
+                .map(|file_key| FeishuMediaItem::File {
+                    file_key,
+                    file_name: opt_non_empty(&parsed, "file_name"),
+                })
+                .collect(),
+            post_bot_mentioned: false,
+        },
+        "media" => ExtractedContent {
+            text: String::new(),
+            media: opt_non_empty(&parsed, "file_key")
+                .into_iter()
+                .map(|file_key| FeishuMediaItem::Media {
+                    file_key,
+                    file_name: opt_non_empty(&parsed, "file_name"),
+                    duration_ms: parsed.get("duration").and_then(Value::as_u64),
+                })
+                .collect(),
+            post_bot_mentioned: false,
+        },
+        "sticker" => ExtractedContent {
+            text: "[Sticker]".to_owned(),
+            media: Vec::new(),
+            post_bot_mentioned: false,
+        },
+        "post" => parse_post_payload(&parsed, bot_open_id),
+        _ => ExtractedContent {
+            text: String::new(),
+            media: Vec::new(),
+            post_bot_mentioned: false,
+        },
     }
 }
 
-fn flatten_post_payload(parsed: &Value) -> String {
+fn parse_post_payload(parsed: &Value, bot_open_id: &str) -> ExtractedContent {
     let locale = parsed
         .get("zh_cn")
         .or_else(|| parsed.get("en_us"))
         .or_else(|| parsed.as_object().and_then(|m| m.values().next()))
         .unwrap_or(parsed);
     let mut lines = Vec::new();
+    let mut media = Vec::new();
+    let mut post_bot_mentioned = false;
+
     if let Some(title) = locale.get("title").and_then(Value::as_str)
         && !title.trim().is_empty()
     {
@@ -266,33 +419,104 @@ fn flatten_post_payload(parsed: &Value) -> String {
     }
     if let Some(rows) = locale.get("content").and_then(Value::as_array) {
         for row in rows {
-            if let Some(elems) = row.as_array() {
-                let row_text: String = elems
-                    .iter()
-                    .filter_map(|el| match el.get("tag").and_then(Value::as_str) {
-                        Some("text" | "md") => el
-                            .get("text")
-                            .and_then(Value::as_str)
-                            .map(ToOwned::to_owned),
-                        Some("a") => el
-                            .get("text")
-                            .and_then(Value::as_str)
-                            .map(ToOwned::to_owned),
-                        Some("at") => el
-                            .get("user_id")
-                            .or_else(|| el.get("user_name"))
-                            .and_then(Value::as_str)
-                            .map(ToOwned::to_owned),
-                        _ => None,
-                    })
-                    .collect();
-                if !row_text.trim().is_empty() {
-                    lines.push(row_text);
-                }
+            let Some(elems) = row.as_array() else {
+                continue;
+            };
+            let mut row_text = String::new();
+            for el in elems {
+                append_post_element(
+                    el,
+                    bot_open_id,
+                    &mut row_text,
+                    &mut media,
+                    &mut post_bot_mentioned,
+                );
+            }
+            if !row_text.trim().is_empty() {
+                lines.push(row_text);
             }
         }
     }
-    lines.join("\n")
+    ExtractedContent {
+        text: lines.join("\n"),
+        media,
+        post_bot_mentioned,
+    }
+}
+
+fn append_post_element(
+    el: &Value,
+    bot_open_id: &str,
+    row_text: &mut String,
+    media: &mut Vec<FeishuMediaItem>,
+    post_bot_mentioned: &mut bool,
+) {
+    match el.get("tag").and_then(Value::as_str) {
+        Some("text" | "md" | "a") => {
+            if let Some(text) = el.get("text").and_then(Value::as_str) {
+                row_text.push_str(text);
+            }
+        }
+        Some("at") => {
+            let user_id = el
+                .get("user_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if !bot_open_id.is_empty() && user_id == bot_open_id {
+                *post_bot_mentioned = true;
+            } else if let Some(label) = el
+                .get("user_name")
+                .or_else(|| el.get("user_id"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                row_text.push('@');
+                row_text.push_str(label);
+            }
+        }
+        Some("emotion") => {
+            if let Some(emoji) = el.get("emoji_type").and_then(Value::as_str) {
+                row_text.push(':');
+                row_text.push_str(emoji);
+                row_text.push(':');
+            }
+        }
+        Some("img") => {
+            if let Some(image_key) = opt_non_empty(el, "image_key") {
+                media.push(FeishuMediaItem::Image { image_key });
+            }
+        }
+        Some("media") => {
+            if let Some(file_key) = opt_non_empty(el, "file_key") {
+                media.push(FeishuMediaItem::Media {
+                    file_key,
+                    file_name: opt_non_empty(el, "file_name"),
+                    duration_ms: el.get("duration").and_then(Value::as_u64),
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+fn append_media_notes(text: &str, notes: &[String]) -> String {
+    if notes.is_empty() {
+        return text.to_owned();
+    }
+    let joined = notes.join("\n");
+    if text.trim().is_empty() {
+        joined
+    } else {
+        format!("{}\n\n{joined}", text.trim())
+    }
+}
+
+fn opt_non_empty(val: &Value, key: &str) -> Option<String> {
+    val.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
 }
 
 fn classify_chat_kind(
@@ -407,8 +631,65 @@ mod tests {
             ])),
             "ou_bot",
         );
-        let text = extract_message_text("text", r#"{"text":"@_user_1 ask @_user_2 to check"}"#);
-        let clean = clean_mentions(&text, &mentions);
+        let extracted = extract_message_content(
+            "text",
+            r#"{"text":"@_user_1 ask @_user_2 to check"}"#,
+            "ou_bot",
+        );
+        let clean = clean_mentions(&extracted.text, &mentions);
         assert_eq!(clean, "ask @Alice to check");
+    }
+
+    #[test]
+    fn extracts_mixed_post_text_media_and_bot_at_mention() {
+        let post = json!({
+            "zh_cn": {
+                "title": "Bug Report",
+                "content": [
+                    [
+                        { "tag": "at", "user_id": "ou_bot", "user_name": "Feilian" },
+                        { "tag": "text", "text": " inspect " },
+                        { "tag": "emotion", "emoji_type": "SMILE" }
+                    ],
+                    [
+                        { "tag": "img", "image_key": "img_1" },
+                        { "tag": "img", "image_key": "img_2" },
+                        { "tag": "media", "file_key": "vid_1", "file_name": "repro.mp4", "duration": 2500 }
+                    ]
+                ]
+            }
+        });
+        let extracted = extract_message_content("post", &post.to_string(), "ou_bot");
+        assert!(extracted.post_bot_mentioned);
+        assert!(extracted.text.contains("Bug Report"));
+        assert!(extracted.text.contains(":SMILE:"));
+        assert_eq!(extracted.media.len(), 3);
+        assert_eq!(extracted.media[0].file_key(), "img_1");
+        assert_eq!(extracted.media[1].file_key(), "img_2");
+        assert_eq!(extracted.media[2].file_key(), "vid_1");
+        assert_eq!(extracted.media[2].duration_ms(), Some(2500));
+    }
+
+    #[test]
+    fn extracts_standalone_image_audio_file_media_and_sticker() {
+        let img = extract_message_content("image", r#"{"image_key":"img_k"}"#, "");
+        assert_eq!(img.media.len(), 1);
+        assert_eq!(img.media[0].resource_type(), "image");
+
+        let audio = extract_message_content("audio", r#"{"file_key":"aud_k","duration":4200}"#, "");
+        assert_eq!(audio.media.len(), 1);
+        assert_eq!(audio.media[0].duration_ms(), Some(4200));
+
+        let file =
+            extract_message_content("file", r#"{"file_key":"f_k","file_name":"spec.pdf"}"#, "");
+        assert_eq!(file.media[0].file_name(), Some("spec.pdf"));
+
+        let media =
+            extract_message_content("media", r#"{"file_key":"m_k","file_name":"demo.mp4"}"#, "");
+        assert_eq!(media.media[0].resource_type(), "file");
+
+        let sticker = extract_message_content("sticker", r#"{"file_key":"s_k"}"#, "");
+        assert_eq!(sticker.text, "[Sticker]");
+        assert!(sticker.media.is_empty());
     }
 }

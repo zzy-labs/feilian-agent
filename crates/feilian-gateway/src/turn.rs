@@ -8,8 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use feilian_approval::Policy;
 use feilian_core::{Agent, TurnControl, TurnError, TurnEvent, TurnOutcome};
-use feilian_protocol::{Response, ServerEvent, TurnSummary};
-use feilian_provider::{LlmRequest, Message, ModelClient, Provider, ProviderEvent};
+use feilian_protocol::{Attachment, Response, ServerEvent, TurnSummary};
+use feilian_provider::{
+    GeminiOptions, LlmRequest, MediaAttachment, Message, ModelClient, Provider, ProviderEvent,
+};
 use feilian_store::StoreError;
 use feilian_tools::{SubagentRunner, ToolRegistry};
 use tokio::sync::mpsc;
@@ -22,11 +24,24 @@ use crate::{Gateway, ModelConfig, Result, write_json};
 static NEXT_TURN_ID: AtomicU64 = AtomicU64::new(1);
 
 impl Gateway {
+    #[allow(dead_code)]
     pub(crate) async fn run_turn(
         self: &Arc<Self>,
         conn_id: Option<u64>,
         session_id: &str,
         prompt: &str,
+        writer: &mpsc::UnboundedSender<String>,
+    ) -> Result<()> {
+        self.run_turn_with_attachments(conn_id, session_id, prompt, &[], writer)
+            .await
+    }
+
+    pub(crate) async fn run_turn_with_attachments(
+        self: &Arc<Self>,
+        conn_id: Option<u64>,
+        session_id: &str,
+        prompt: &str,
+        attachments: &[Attachment],
         writer: &mpsc::UnboundedSender<String>,
     ) -> Result<()> {
         let Some(control) = self.mark_running(session_id) else {
@@ -42,7 +57,7 @@ impl Gateway {
         let turn_id = NEXT_TURN_ID.fetch_add(1, Ordering::Relaxed);
         let span = tracing::info_span!("turn", session_id = %session_id, turn_id);
         let result = self
-            .run_turn_inner(conn_id, session_id, prompt, writer, control)
+            .run_turn_inner(conn_id, session_id, prompt, attachments, writer, control)
             .instrument(span)
             .await;
 
@@ -55,11 +70,25 @@ impl Gateway {
         conn_id: Option<u64>,
         session_id: &str,
         prompt: &str,
+        raw_attachments: &[Attachment],
         writer: &mpsc::UnboundedSender<String>,
         control: Arc<TurnControl>,
     ) -> Result<()> {
         let origin = conn_id.map(|id| (id, writer));
         let (workspace, is_top_level) = self.session_turn_context(session_id)?;
+        let model = self.current_model();
+        let mut attachments = match crate::audio::validate_attachments(
+            model.home.as_deref(),
+            &workspace,
+            raw_attachments,
+        ) {
+            Ok(list) => list,
+            Err(reason) => {
+                tracing::warn!(session_id = %session_id, reason = %reason, "rejected invalid attachment");
+                write_json(writer, &Response::Error { message: reason });
+                return Ok(());
+            }
+        };
         let agent = self.build_session_agent(
             session_id,
             &workspace,
@@ -79,7 +108,8 @@ impl Gateway {
             tracing::warn!(session_id = %session_id, error = %error, "compaction failed");
         }
 
-        let model = self.current_model();
+        let prompt_with_media =
+            crate::audio::prepare_prompt_and_attachments(&model, prompt, &mut attachments).await;
         let effective_prompt: Cow<'_, str> = if is_top_level
             && let Some(home) = &model.home
             && let Some(crash) = feilian_config::diagnostics::take_pending_crash_notice(home)
@@ -90,11 +120,11 @@ impl Gateway {
                 "injecting post-crash issue prompt into turn"
             );
             Cow::Owned(format!(
-                "{}\n\n{prompt}",
+                "{}\n\n{prompt_with_media}",
                 feilian_config::diagnostics::crash_issue_system_reminder(&crash)
             ))
         } else {
-            Cow::Borrowed(prompt)
+            Cow::Owned(prompt_with_media)
         };
 
         let started = ServerEvent::TurnStarted {
@@ -103,7 +133,14 @@ impl Gateway {
         self.publish(session_id, &started, origin);
 
         let outcome = self
-            .drive_turn(&agent, session_id, &effective_prompt, control, origin)
+            .drive_turn(
+                &agent,
+                session_id,
+                &effective_prompt,
+                &attachments,
+                control,
+                origin,
+            )
             .await;
         self.finalize_turn_outcome(session_id, outcome, writer, origin);
 
@@ -204,7 +241,8 @@ impl Gateway {
         });
 
         let mut agent = Agent::new(
-            ModelClient::new(model.wire, &model.base_url, &model.api_key),
+            ModelClient::new(model.wire, &model.base_url, &model.api_key)
+                .with_gemini_options(crate::gemini_options(&model.gemini)),
             ToolRegistry::with_builtins(),
             Arc::clone(&self.store),
             workspace,
@@ -262,6 +300,7 @@ impl Gateway {
         agent: &Agent<ModelClient>,
         session_id: &str,
         prompt: &str,
+        attachments: &[MediaAttachment],
         control: Arc<TurnControl>,
         origin: Option<(u64, &mpsc::UnboundedSender<String>)>,
     ) -> Option<feilian_core::Result<TurnOutcome>> {
@@ -272,7 +311,7 @@ impl Gateway {
             let _ = tx.send(wire);
         };
 
-        let turn = agent.run_turn_with_events(session_id, prompt, sink);
+        let turn = agent.run_turn_with_attachments(session_id, prompt, attachments, sink);
         tokio::pin!(turn);
         let cancelled = control.interrupted();
         tokio::pin!(cancelled);
@@ -469,11 +508,13 @@ impl Gateway {
             tracing::warn!(session_id, "title generation: prompt failed to render");
             return;
         };
-        let client = ModelClient::new(model.wire, &model.base_url, &model.api_key);
+        let client = ModelClient::new(model.wire, &model.base_url, &model.api_key)
+            .with_gemini_options(GeminiOptions::minimal_text());
         let request = LlmRequest {
             model: model.model.clone(),
             messages: vec![Message::User {
                 content: prompt.text(),
+                attachments: Vec::new(),
             }],
             temperature: Some(0.0),
             // Reasoning models think before they answer, and the budget covers both:

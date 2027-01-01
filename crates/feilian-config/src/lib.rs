@@ -8,10 +8,17 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub mod audio;
 pub mod diagnostics;
 pub mod im;
 pub mod secrets;
 pub mod web;
+
+pub use audio::{
+    AudioSection, AudioSttMode, DEFAULT_GEMINI_BASE_URL, DEFAULT_STT_API_KEY_ENV,
+    DEFAULT_STT_MAX_BYTES, DEFAULT_STT_MODEL, DEFAULT_STT_PROMPT, ResolvedAudioConfig,
+    resolve_audio_stt, resolve_audio_stt_from_section,
+};
 
 pub use im::{
     FeishuConfig, ImSection, ResolvedFeishuConfig, ResolvedTelegramConfig, TelegramConfig,
@@ -56,6 +63,7 @@ pub enum WireKind {
     ChatCompletions,
     Responses,
     AnthropicMessages,
+    Gemini,
 }
 
 /// Who decides when approval policy says a call needs review.
@@ -142,6 +150,14 @@ pub fn builtin_provider(name: &str) -> Option<ProviderDefaults> {
             default_model: "",
             context_window: 200_000,
         }),
+        "gemini" => Some(ProviderDefaults {
+            provider: "gemini",
+            wire: WireKind::Gemini,
+            base_url: DEFAULT_GEMINI_BASE_URL,
+            key_env: DEFAULT_STT_API_KEY_ENV,
+            default_model: DEFAULT_STT_MODEL,
+            context_window: 1_048_576,
+        }),
         _ => None,
     }
 }
@@ -219,6 +235,72 @@ impl Default for SessionsSection {
     }
 }
 
+/// Reasoning effort sent to Gemini `generationConfig.thinkingConfig.thinkingLevel`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GeminiThinkingLevel {
+    Minimal,
+    Low,
+    #[default]
+    Medium,
+    High,
+    Xhigh,
+}
+
+impl GeminiThinkingLevel {
+    pub fn as_generate_content_str(self) -> &'static str {
+        match self {
+            Self::Minimal => "MINIMAL",
+            Self::Low => "LOW",
+            Self::Medium => "MEDIUM",
+            Self::High => "HIGH",
+            Self::Xhigh => "XHIGH",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "minimal" => Some(Self::Minimal),
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "xhigh" => Some(Self::Xhigh),
+            _ => None,
+        }
+    }
+}
+
+/// `[gemini]` — built-in tool grounding and generation defaults for `WireKind::Gemini`.
+///
+/// `code_execution` is intentionally omitted so local sandboxed `exec_command`
+/// remains the single execution path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeminiSection {
+    #[serde(default = "default_true")]
+    pub google_search: bool,
+    #[serde(default = "default_true")]
+    pub url_context: bool,
+    #[serde(default)]
+    pub thinking_level: GeminiThinkingLevel,
+    #[serde(default = "default_gemini_max_output_tokens")]
+    pub max_output_tokens: Option<u32>,
+}
+
+fn default_gemini_max_output_tokens() -> Option<u32> {
+    Some(65_536)
+}
+
+impl Default for GeminiSection {
+    fn default() -> Self {
+        Self {
+            google_search: true,
+            url_context: true,
+            thinking_level: GeminiThinkingLevel::Medium,
+            max_output_tokens: default_gemini_max_output_tokens(),
+        }
+    }
+}
+
 /// On-disk `config.toml` representation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct FileConfig {
@@ -242,6 +324,10 @@ pub struct FileConfig {
     pub hooks: HooksSection,
     #[serde(default)]
     pub im: ImSection,
+    #[serde(default)]
+    pub audio: AudioSection,
+    #[serde(default)]
+    pub gemini: GeminiSection,
     #[serde(default)]
     pub sandbox: SandboxSection,
     #[serde(default)]
@@ -375,6 +461,7 @@ pub struct ResolvedConfig {
     pub user_chars: Option<usize>,
     pub memory_max_lines: Option<usize>,
     pub hooks: HooksSection,
+    pub gemini: GeminiSection,
 }
 
 /// Default `FEILIAN_HOME`: `$FEILIAN_HOME` or `$HOME/.feilian`.
@@ -728,6 +815,7 @@ pub fn resolve(home: &Path, cli: &CliOverrides) -> Result<ResolvedConfig> {
         user_chars: file.memory.user_chars,
         memory_max_lines: file.memory.max_lines,
         hooks: file.hooks,
+        gemini: file.gemini,
     })
 }
 
@@ -819,6 +907,61 @@ timeout_secs = 5
         );
 
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn builtin_gemini_provider_uses_native_wire_and_defaults() {
+        let defaults = builtin_provider("gemini").expect("gemini defaults");
+        assert_eq!(defaults.provider, "gemini");
+        assert_eq!(defaults.wire, WireKind::Gemini);
+        assert_eq!(
+            defaults.base_url,
+            "https://generativelanguage.googleapis.com/v1beta"
+        );
+        assert_eq!(defaults.key_env, "GEMINI_API_KEY");
+        assert_eq!(defaults.default_model, "gemini-helium");
+        assert_eq!(defaults.context_window, 1_048_576);
+    }
+
+    #[test]
+    fn parses_gemini_section_defaults_and_overrides() {
+        let defaults: FileConfig = toml::from_str("").expect("empty config");
+        assert!(defaults.gemini.google_search);
+        assert!(defaults.gemini.url_context);
+        assert_eq!(defaults.gemini.thinking_level, GeminiThinkingLevel::Medium);
+        assert_eq!(defaults.gemini.max_output_tokens, Some(65_536));
+        assert_eq!(
+            defaults.gemini.thinking_level.as_generate_content_str(),
+            "MEDIUM"
+        );
+        assert_eq!(
+            GeminiThinkingLevel::parse("xhigh"),
+            Some(GeminiThinkingLevel::Xhigh)
+        );
+        assert_eq!(GeminiThinkingLevel::parse("bogus"), None);
+
+        let custom: FileConfig = toml::from_str(
+            r#"
+[gemini]
+google_search = false
+url_context = true
+thinking_level = "high"
+max_output_tokens = 16384
+"#,
+        )
+        .expect("custom config");
+        assert!(!custom.gemini.google_search);
+        assert!(custom.gemini.url_context);
+        assert_eq!(custom.gemini.thinking_level, GeminiThinkingLevel::High);
+        assert_eq!(custom.gemini.max_output_tokens, Some(16_384));
+
+        let invalid = toml::from_str::<FileConfig>(
+            r#"
+[gemini]
+thinking_level = "ultra"
+"#,
+        );
+        assert!(invalid.is_err());
     }
 
     #[test]

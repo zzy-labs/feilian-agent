@@ -23,6 +23,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
 
 mod approver;
+mod audio;
 mod im_rpc;
 mod manage_rpc;
 mod manage_settings;
@@ -79,6 +80,18 @@ pub struct ModelConfig {
     pub home: Option<PathBuf>,
     pub memory_budgets: feilian_memory::MemoryBudgets,
     pub hooks: HooksSection,
+    pub gemini: feilian_config::GeminiSection,
+}
+
+pub(crate) fn gemini_options(
+    cfg: &feilian_config::GeminiSection,
+) -> feilian_provider::GeminiOptions {
+    feilian_provider::GeminiOptions {
+        google_search: cfg.google_search,
+        url_context: cfg.url_context,
+        thinking_level: Some(cfg.thinking_level.as_generate_content_str().to_owned()),
+        max_output_tokens: cfg.max_output_tokens,
+    }
 }
 
 impl From<ResolvedConfig> for ModelConfig {
@@ -115,6 +128,7 @@ impl From<ResolvedConfig> for ModelConfig {
                     .unwrap_or(feilian_memory::MAX_ENTRYPOINT_LINES),
             },
             hooks: cfg.hooks,
+            gemini: cfg.gemini,
         }
     }
 }
@@ -472,11 +486,25 @@ impl Gateway {
         writer: &mpsc::UnboundedSender<String>,
     ) {
         match request {
-            Request::TurnStart { session_id, prompt } => {
+            Request::TurnStart {
+                session_id,
+                prompt,
+                attachments,
+            } => {
                 let gw = Arc::clone(self);
                 let w = writer.clone();
+                let attachments = attachments.unwrap_or_default();
                 tokio::spawn(async move {
-                    if let Err(error) = gw.run_turn(Some(conn_id), &session_id, &prompt, &w).await {
+                    if let Err(error) = gw
+                        .run_turn_with_attachments(
+                            Some(conn_id),
+                            &session_id,
+                            &prompt,
+                            &attachments,
+                            &w,
+                        )
+                        .await
+                    {
                         write_json(
                             &w,
                             &Response::Error {

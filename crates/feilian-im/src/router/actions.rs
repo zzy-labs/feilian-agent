@@ -119,6 +119,7 @@ impl RouterInner {
             anchor.clone(),
             sender_aliases.to_vec(),
             arg,
+            Vec::new(),
             false,
         )
         .await?;

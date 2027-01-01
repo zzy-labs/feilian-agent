@@ -81,6 +81,7 @@ fn tool_call(command: &str) -> Vec<ProviderEvent> {
             id: Some("call_1".to_owned()),
             name: Some("exec_command".to_owned()),
             arguments: Some(format!("{{\"command\":\"{command}\"}}")),
+            thought_signature: None,
         },
         ProviderEvent::Done {
             finish_reason: Some("tool_calls".to_owned()),
@@ -306,12 +307,14 @@ async fn consecutive_read_only_tools_execute_concurrently() {
                 id: Some("c1".to_owned()),
                 name: Some("barrier_read".to_owned()),
                 arguments: Some(r#"{"label":"first"}"#.to_owned()),
+                thought_signature: None,
             },
             ProviderEvent::ToolCallDelta {
                 index: 1,
                 id: Some("c2".to_owned()),
                 name: Some("barrier_read".to_owned()),
                 arguments: Some(r#"{"label":"second"}"#.to_owned()),
+                thought_signature: None,
             },
             ProviderEvent::Done {
                 finish_reason: Some("tool_calls".to_owned()),
@@ -350,6 +353,7 @@ async fn unknown_tool_is_reported_to_the_model_instead_of_aborting() {
                 id: Some("call_1".to_owned()),
                 name: Some("no_such_tool".to_owned()),
                 arguments: Some("{}".to_owned()),
+                thought_signature: None,
             },
             ProviderEvent::Done {
                 finish_reason: Some("tool_calls".to_owned()),
@@ -460,21 +464,25 @@ fn partition_batches_groups_consecutive_read_only_tools_only() {
             id: "1".to_owned(),
             name: "read_file".to_owned(),
             arguments: r#"{"file_path":"a"}"#.to_owned(),
+            thought_signature: None,
         },
         ToolCall {
             id: "2".to_owned(),
             name: "search_files".to_owned(),
             arguments: r#"{"glob":"*.rs"}"#.to_owned(),
+            thought_signature: None,
         },
         ToolCall {
             id: "3".to_owned(),
             name: "edit_file".to_owned(),
             arguments: r#"{"file_path":"a","old_string":"x","new_string":"y"}"#.to_owned(),
+            thought_signature: None,
         },
         ToolCall {
             id: "4".to_owned(),
             name: "session_search".to_owned(),
             arguments: r#"{"query":"hi"}"#.to_owned(),
+            thought_signature: None,
         },
     ];
 
@@ -522,6 +530,7 @@ async fn lifecycle_hooks_wire_into_agent_turn_end_to_end() {
                 id: Some("t1".to_owned()),
                 name: Some("exec_command".to_owned()),
                 arguments: Some(r#"{"command":"echo hi"}"#.to_owned()),
+                thought_signature: None,
             },
             ProviderEvent::ToolCallDelta {
                 index: 1,
@@ -530,6 +539,7 @@ async fn lifecycle_hooks_wire_into_agent_turn_end_to_end() {
                 arguments: Some(
                     r#"{"action":"set","scope":"memory","key":"k","content":"v"}"#.to_owned(),
                 ),
+                thought_signature: None,
             },
             ProviderEvent::Done {
                 finish_reason: Some("tool_calls".to_owned()),
@@ -755,6 +765,7 @@ async fn steer_injects_guidance_after_current_tool_batch() {
                 id: Some("c1".to_owned()),
                 name: Some("sync_tool".to_owned()),
                 arguments: Some("{}".to_owned()),
+                thought_signature: None,
             },
             ProviderEvent::Done {
                 finish_reason: Some("tool_calls".to_owned()),

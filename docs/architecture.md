@@ -23,8 +23,8 @@ Single binary, macOS and Linux, published as a free-standing daemon that an IM c
 | D2 | Product shape | **daemon + thin clients**; the daemon is the single session authority |
 | D3 | v1 scope | Session persistence + FTS, skills, memory **with curation**, parallel subagents, cron, IM gateway, web chat |
 | D4 | Priorities | Single-binary distribution / performance, security isolation, public product |
-| D5 | IM platforms | **Feishu first, then Telegram**; DingTalk, WeCom and QQ are deferred. No personal WeChat |
-| D6 | Model access | OpenAI Responses, OpenAI-compatible (Chinese vendors + OpenRouter), Anthropic |
+| D5 | IM platforms | **Feishu / Lark and Telegram** (outbound-only transports). No personal WeChat |
+| D6 | Model access | OpenAI Responses, OpenAI-compatible (Chinese vendors + OpenRouter), Anthropic, Google AI Studio (`gemini`) |
 | D7 | License | Apache-2.0 |
 | D8 | Deployment | Daemon on a VPS. Local clients over UDS; IM over **outbound** long connections (no inbound port); the web app is the only inbound surface and sits behind **Cloudflare Access** (see §15) |
 | D10 | Feature source | **Claude Code is the reference for flow, tools, prompts and permissions.** hermes is the reference only for cross-session memory, scheduling and channel adapters |
@@ -73,7 +73,7 @@ Single binary, macOS and Linux, published as a free-standing daemon that an IM c
 | `feilian-protocol` | RPC methods, events, DTOs; single contract source, later exported to TS via `ts-rs` | yes |
 | `feilian-config` | Layered config (CLI > env > `config.toml` > defaults), profiles, `FEILIAN_HOME` | yes |
 | `feilian-store` | SQLite (bundled rusqlite) + FTS5; repositories for sessions/messages/tool calls/skills/memory/cron | yes |
-| `feilian-provider` | LLM access: `chat_completions`, `responses`, `anthropic_messages` with retries & usage | yes |
+| `feilian-provider` | LLM access: `chat_completions`, `responses`, `anthropic_messages`, `gemini` with retries, multimodal media & usage | yes |
 | `feilian-core` | Turn state machine, context assembly and compaction, orchestration, interruption | yes |
 | `feilian-exec` | Sandboxed execution: native macOS Seatbelt (`sandbox-exec`) and Linux `bwrap` launchers, timeouts, kill-on-drop | yes |
 | `feilian-approval` | Deterministic rule table, shell syntax guards, approval decision classification | yes |
@@ -210,8 +210,10 @@ pub trait Provider: Send + Sync {
 pub enum ProviderEvent { TextDelta(..), ReasoningDelta(..), ToolCallDelta(..), Usage(..), Done(..) }
 ```
 
-Three wires: `responses` (OpenAI Responses API, same as codex), `chat_completions` (OpenAI-
-compatible: DeepSeek / OpenRouter / Qwen / Kimi / GLM), `anthropic_messages`.
+Four wires: `responses` (OpenAI Responses API, same as codex), `chat_completions` (OpenAI-
+compatible: DeepSeek / OpenRouter / Qwen / Kimi / GLM), `anthropic_messages`, and `gemini`
+(Google AI Studio native `generateContent` / `streamGenerateContent?alt=sse`, including `inlineData`
+multimodal image/audio, `thoughtSignature` round-tripping, and audio STT).
 
 First-wave coverage (D6):
 
@@ -220,7 +222,8 @@ First-wave coverage (D6):
 | OpenAI | `responses` | Best tool-calling/reasoning compatibility, same as codex |
 | DeepSeek / Qwen / Kimi / GLM | `chat_completions` | Availability and price in China |
 | OpenRouter | `chat_completions` | Same wire, different base_url/model — **no new adapter** |
-| Anthropic | `anthropic_messages` | Strong tool use, separate wire, last to land |
+| Anthropic | `anthropic_messages` | Strong tool use, separate wire |
+| Google AI Studio (`gemini`) | `gemini` | Native `streamGenerateContent?alt=sse`, `x-goog-api-key`, `gemini-helium` (1,048,576 context), `inlineData` image/audio (file/video staged as path notes), `thoughtSignature`, audio STT, built-in `googleSearch` & `urlContext` grounding enabled by default (`thinking_level = "medium"`, `max_output_tokens = 65536`; `code_execution` disabled so local sandboxed `exec_command` stays authoritative) |
 
 Required: streaming tool-call delta assembly (aggregate fragments by `tool_call_id`), retry with
 backoff, rate limiting, timeouts, usage accounting.
@@ -298,10 +301,8 @@ Platforms and transport (D5), in build order:
 |---|---|---|
 | **Feishu / Lark** | Official open platform, **outbound WebSocket** | First: no inbound port, no domain, no certificate — a VPS dials out. Approval arrives as a card with buttons |
 | **Telegram** | Bot API long polling | Second: proves the adapter trait carries a second platform without special cases |
-| DingTalk / WeCom / QQ | Stream mode / callback / Bot API v2 | Detailed design in [`docs/im-gateway.md`](im-gateway.md) |
 
-One rule for every adapter: **the daemon dials out, it never listens** (with an explicit
-loopback-only HTTPS bridge option when Enterprise WeCom requires webhooks). That keeps the
+One rule for every adapter: **the daemon dials out, it never listens**. That keeps the
 default deployment story to "a VPS or home host with no inbound ports except the web chat".
 
 The unattended approval downgrade (§7.2) matters most on IM: no interactive approval, dangerous

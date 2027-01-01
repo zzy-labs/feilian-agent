@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use feilian_client::Client;
-use feilian_protocol::ServerEvent;
+use feilian_protocol::{Attachment, AttachmentKind, ServerEvent};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
@@ -222,6 +222,7 @@ impl RouterInner {
                 sender_aliases,
                 sender_name,
                 text,
+                attachments,
                 bot_mentioned,
                 new_topic_requested,
             } => {
@@ -234,6 +235,7 @@ impl RouterInner {
                     sender_aliases,
                     sender_name,
                     text,
+                    attachments,
                     bot_mentioned,
                     new_topic_requested,
                 )
@@ -267,6 +269,7 @@ impl RouterInner {
         sender_aliases: Vec<String>,
         sender_name: String,
         text: String,
+        attachments: Vec<Attachment>,
         _bot_mentioned: bool,
         new_topic_requested: bool,
     ) -> Result<()> {
@@ -295,7 +298,7 @@ impl RouterInner {
         }
 
         let trimmed = text.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() && attachments.is_empty() {
             return Ok(());
         }
 
@@ -308,6 +311,7 @@ impl RouterInner {
                 anchor.clone(),
                 sender_aliases,
                 trimmed,
+                attachments,
                 new_topic_requested,
             )
             .await;
@@ -317,6 +321,7 @@ impl RouterInner {
         outcome
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn dispatch_authorized_message(
         self: &Arc<Self>,
         adapter: Arc<dyn ImAdapter>,
@@ -324,25 +329,28 @@ impl RouterInner {
         anchor: ReplyAnchor,
         sender_aliases: Vec<String>,
         trimmed: &str,
+        attachments: Vec<Attachment>,
         new_topic_requested: bool,
     ) -> Result<()> {
-        if self
-            .try_handle_command(
-                &adapter,
-                &target,
-                &anchor,
-                &sender_aliases,
-                trimmed,
-                new_topic_requested,
-            )
-            .await?
+        if !trimmed.is_empty()
+            && self
+                .try_handle_command(
+                    &adapter,
+                    &target,
+                    &anchor,
+                    &sender_aliases,
+                    trimmed,
+                    new_topic_requested,
+                )
+                .await?
         {
             return Ok(());
         }
 
         if let Some(active_session_id) = self.active_session_for(&target) {
             let mut client = Client::connect(&self.socket).await?;
-            client.steer(&active_session_id, trimmed).await?;
+            let steer_text = format_steer_with_attachments(trimmed, &attachments);
+            client.steer(&active_session_id, &steer_text).await?;
             return Ok(());
         }
 
@@ -352,6 +360,7 @@ impl RouterInner {
             anchor,
             sender_aliases,
             trimmed,
+            attachments,
             new_topic_requested,
         )
         .await
@@ -442,6 +451,7 @@ impl RouterInner {
             .and_then(|turns| turns.get(target).cloned())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_conversation_turn(
         self: &Arc<Self>,
         adapter: Arc<dyn ImAdapter>,
@@ -449,6 +459,7 @@ impl RouterInner {
         anchor: ReplyAnchor,
         trigger_aliases: Vec<String>,
         prompt: &str,
+        attachments: Vec<Attachment>,
         force_new_session: bool,
     ) -> Result<()> {
         let mut client = Client::connect(&self.socket).await?;
@@ -468,6 +479,7 @@ impl RouterInner {
                 &session_id,
                 &trigger_aliases,
                 prompt,
+                attachments,
             )
             .await;
 
@@ -479,6 +491,7 @@ impl RouterInner {
         outcome
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn drive_turn_with_stream(
         self: &Arc<Self>,
         client: &mut Client,
@@ -487,10 +500,11 @@ impl RouterInner {
         session_id: &str,
         trigger_aliases: &[String],
         prompt: &str,
+        attachments: Vec<Attachment>,
     ) -> Result<()> {
         let mut stream = adapter.begin_reply_stream(anchor, session_id).await;
         let (tx, mut rx) = mpsc::unbounded_channel::<ServerEvent>();
-        let turn_fut = client.run_turn(session_id, prompt, tx);
+        let turn_fut = client.run_turn_with_attachments(session_id, prompt, attachments, tx);
         tokio::pin!(turn_fut);
 
         let mut approval_tasks = JoinSet::new();
@@ -682,4 +696,32 @@ impl RouterInner {
             }
         }
     }
+}
+
+fn format_steer_with_attachments(trimmed: &str, attachments: &[Attachment]) -> String {
+    if attachments.is_empty() {
+        return trimmed.to_owned();
+    }
+    let mut lines = Vec::new();
+    if !trimmed.is_empty() {
+        lines.push(trimmed.to_owned());
+    }
+    for att in attachments {
+        let kind = match att.kind {
+            AttachmentKind::Image => "image",
+            AttachmentKind::Audio => "audio",
+            AttachmentKind::File => "file",
+            AttachmentKind::Video => "video",
+        };
+        let label = att
+            .file_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&att.path);
+        lines.push(format!(
+            "[Attached {kind}: {label} ({}, path: {})]",
+            att.mime_type, att.path
+        ));
+    }
+    lines.join("\n")
 }

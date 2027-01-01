@@ -4,6 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use feilian_config::ResolvedTelegramConfig;
+use feilian_protocol::{Attachment, AttachmentKind};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
@@ -151,9 +152,10 @@ pub(super) async fn parse_message_update(
     }
 
     let chat_id_str = chat_id_num.to_string();
-    let media_note = stage_message_media(msg, &chat_id_str, msg_id_num, client).await;
+    let (media_note, attachments) =
+        stage_message_media(msg, &chat_id_str, msg_id_num, client).await;
     let combined = combine_text_and_media(&analysis.cleaned_text, media_note.as_deref());
-    if combined.is_empty() {
+    if combined.is_empty() && attachments.is_empty() {
         return None;
     }
 
@@ -183,6 +185,7 @@ pub(super) async fn parse_message_update(
         sender_aliases,
         sender_name,
         text: combined,
+        attachments,
         bot_mentioned: bot_addressed,
         new_topic_requested: false,
     })
@@ -286,7 +289,7 @@ async fn stage_message_media(
     chat_scope: &str,
     msg_id: i64,
     client: &TelegramClient,
-) -> Option<String> {
+) -> (Option<String>, Vec<Attachment>) {
     if let Some(photos) = msg.get("photo").and_then(Value::as_array)
         && let Some(best) = photos.iter().max_by_key(|p| {
             p.get("file_size")
@@ -299,22 +302,31 @@ async fn stage_message_media(
         && let Some(file_id) = best.get("file_id").and_then(Value::as_str)
     {
         let size = best.get("file_size").and_then(Value::as_u64);
-        return stage_attachment_note(
+        let (note, att) = stage_attachment_note(
             client,
             "photo",
+            AttachmentKind::Image,
             file_id,
             &format!("{msg_id}_photo.jpg"),
             chat_scope,
             size,
+            Some("image/jpeg"),
+            None,
         )
         .await;
+        return (note, att.into_iter().collect());
     }
 
-    for (key, default_ext) in [
-        ("document", "bin"),
-        ("voice", "ogg"),
-        ("audio", "mp3"),
-        ("video", "mp4"),
+    for (key, default_ext, kind, default_mime) in [
+        (
+            "document",
+            "bin",
+            AttachmentKind::File,
+            "application/octet-stream",
+        ),
+        ("voice", "ogg", AttachmentKind::Audio, "audio/ogg"),
+        ("audio", "mp3", AttachmentKind::Audio, "audio/mpeg"),
+        ("video", "mp4", AttachmentKind::Video, "video/mp4"),
     ] {
         if let Some(obj) = msg.get(key)
             && let Some(file_id) = obj.get("file_id").and_then(Value::as_str)
@@ -326,31 +338,81 @@ async fn stage_message_media(
                 .map(|s| format!("{msg_id}_{s}"))
                 .unwrap_or_else(|| format!("{msg_id}_{key}.{default_ext}"));
             let size = obj.get("file_size").and_then(Value::as_u64);
-            return stage_attachment_note(client, key, file_id, &fname, chat_scope, size).await;
+            let mime = obj
+                .get("mime_type")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| crate::feishu::media::infer_mime_from_name(&fname))
+                .or(Some(default_mime));
+            let duration_ms = obj
+                .get("duration")
+                .and_then(Value::as_u64)
+                .map(|secs| secs.saturating_mul(1000));
+            let (note, att) = stage_attachment_note(
+                client,
+                key,
+                kind,
+                file_id,
+                &fname,
+                chat_scope,
+                size,
+                mime,
+                duration_ms,
+            )
+            .await;
+            return (note, att.into_iter().collect());
         }
     }
 
     if let Some(sticker) = msg.get("sticker") {
         let emoji = sticker.get("emoji").and_then(Value::as_str).unwrap_or("🙂");
-        return Some(format!("[Sticker: {emoji}]"));
+        return (Some(format!("[Sticker: {emoji}]")), Vec::new());
     }
-    None
+    (None, Vec::new())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn stage_attachment_note(
     client: &TelegramClient,
-    kind: &str,
+    kind_label: &str,
+    kind: AttachmentKind,
     file_id: &str,
     name: &str,
     chat_scope: &str,
     size: Option<u64>,
-) -> Option<String> {
+    mime_hint: Option<&str>,
+    duration_ms: Option<u64>,
+) -> (Option<String>, Option<Attachment>) {
     match client.stage_file(file_id, name, chat_scope, size).await {
-        Ok(Some(path)) => Some(format!("[Attached {kind}: {}]", path.display())),
-        Ok(None) => Some(format!(
-            "[Attached {kind}: skipped (>20 MB or unavailable)]"
-        )),
-        Err(_) => Some(format!("[Attached {kind}: download failed]")),
+        Ok(Some(path)) => {
+            let mime_type = mime_hint
+                .or_else(|| crate::feishu::media::infer_mime_from_name(name))
+                .unwrap_or("application/octet-stream")
+                .to_owned();
+            let att = Attachment {
+                kind,
+                path: path.display().to_string(),
+                mime_type,
+                file_name: Some(name.to_owned()),
+                size_bytes: size.or_else(|| std::fs::metadata(&path).ok().map(|m| m.len())),
+                transcript: None,
+                duration_ms,
+            };
+            (
+                Some(format!("[Attached {kind_label}: {}]", path.display())),
+                Some(att),
+            )
+        }
+        Ok(None) => (
+            Some(format!(
+                "[Attached {kind_label}: skipped (>20 MB or unavailable)]"
+            )),
+            None,
+        ),
+        Err(_) => (
+            Some(format!("[Attached {kind_label}: download failed]")),
+            None,
+        ),
     }
 }
 

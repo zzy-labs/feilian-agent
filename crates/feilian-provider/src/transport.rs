@@ -10,6 +10,7 @@ use tokio::sync::mpsc;
 
 use crate::anthropic::{self, AnthropicStreamDecoder};
 use crate::chat_completions::{self, ChatStreamDecoder};
+use crate::gemini::{self, GeminiOptions, GeminiStreamDecoder};
 use crate::responses::{self, ResponsesStreamDecoder};
 use crate::retry::{is_retryable_status, parse_retry_after, retry_delay};
 use crate::types::{LlmRequest, ProviderEvent};
@@ -23,26 +24,15 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 pub struct ModelClient {
     client: reqwest::Client,
     wire: WireKind,
-    endpoint: String,
+    base_url: String,
     api_key: String,
     max_retries: u32,
+    gemini_options: GeminiOptions,
 }
 
 impl ModelClient {
     pub fn new(wire: WireKind, base_url: impl Into<String>, api_key: impl Into<String>) -> Self {
         let base = base_url.into();
-        let trimmed = base.trim_end_matches('/');
-        let endpoint = match wire {
-            WireKind::ChatCompletions => format!("{trimmed}/chat/completions"),
-            WireKind::Responses => format!("{trimmed}/responses"),
-            WireKind::AnthropicMessages => {
-                if trimmed.ends_with("/v1") {
-                    format!("{trimmed}/messages")
-                } else {
-                    format!("{trimmed}/v1/messages")
-                }
-            }
-        };
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
             .build()
@@ -51,9 +41,31 @@ impl ModelClient {
         Self {
             client,
             wire,
-            endpoint,
+            base_url: base.trim_end_matches('/').to_owned(),
             api_key: api_key.into(),
             max_retries: DEFAULT_MAX_RETRIES,
+            gemini_options: GeminiOptions::default(),
+        }
+    }
+
+    pub fn with_gemini_options(mut self, options: GeminiOptions) -> Self {
+        self.gemini_options = options;
+        self
+    }
+
+    fn endpoint_for(&self, model: &str) -> Result<String> {
+        let trimmed = self.base_url.as_str();
+        match self.wire {
+            WireKind::ChatCompletions => Ok(format!("{trimmed}/chat/completions")),
+            WireKind::Responses => Ok(format!("{trimmed}/responses")),
+            WireKind::AnthropicMessages => {
+                if trimmed.ends_with("/v1") {
+                    Ok(format!("{trimmed}/messages"))
+                } else {
+                    Ok(format!("{trimmed}/v1/messages"))
+                }
+            }
+            WireKind::Gemini => gemini::stream_endpoint(trimmed, model),
         }
     }
 
@@ -62,14 +74,19 @@ impl ModelClient {
         self
     }
 
-    async fn send_with_retry(&self, body: &serde_json::Value) -> Result<reqwest::Response> {
+    async fn send_with_retry(
+        &self,
+        endpoint: &str,
+        body: &serde_json::Value,
+    ) -> Result<reqwest::Response> {
         let mut attempt = 0;
         loop {
-            let mut req = self.client.post(&self.endpoint).json(body);
+            let mut req = self.client.post(endpoint).json(body);
             req = match self.wire {
                 WireKind::AnthropicMessages => req
                     .header("x-api-key", &self.api_key)
                     .header("anthropic-version", ANTHROPIC_VERSION),
+                WireKind::Gemini => req.header("x-goog-api-key", &self.api_key),
                 WireKind::ChatCompletions | WireKind::Responses => req.bearer_auth(&self.api_key),
             };
 
@@ -134,13 +151,15 @@ impl Provider for ModelClient {
         request: LlmRequest,
         events: mpsc::UnboundedSender<ProviderEvent>,
     ) -> Result<()> {
+        let endpoint = self.endpoint_for(&request.model)?;
         let body = match self.wire {
             WireKind::ChatCompletions => chat_completions::request_body(&request),
             WireKind::Responses => responses::request_body(&request),
             WireKind::AnthropicMessages => anthropic::request_body(&request),
+            WireKind::Gemini => gemini::request_body_with_options(&request, &self.gemini_options),
         };
 
-        let mut response = self.send_with_retry(&body).await?;
+        let mut response = self.send_with_retry(&endpoint, &body).await?;
         let mut decoder = WireDecoder::new(self.wire);
 
         while let Some(chunk) = response.chunk().await? {
@@ -168,6 +187,7 @@ enum WireDecoder {
     Chat(ChatStreamDecoder),
     Responses(ResponsesStreamDecoder),
     Anthropic(AnthropicStreamDecoder),
+    Gemini(GeminiStreamDecoder),
 }
 
 impl WireDecoder {
@@ -176,6 +196,7 @@ impl WireDecoder {
             WireKind::ChatCompletions => Self::Chat(ChatStreamDecoder::new()),
             WireKind::Responses => Self::Responses(ResponsesStreamDecoder::new()),
             WireKind::AnthropicMessages => Self::Anthropic(AnthropicStreamDecoder::new()),
+            WireKind::Gemini => Self::Gemini(GeminiStreamDecoder::new()),
         }
     }
 
@@ -184,6 +205,7 @@ impl WireDecoder {
             Self::Chat(decoder) => decoder.push(chunk),
             Self::Responses(decoder) => decoder.push(chunk),
             Self::Anthropic(decoder) => decoder.push(chunk),
+            Self::Gemini(decoder) => decoder.push(chunk),
         }
     }
 }

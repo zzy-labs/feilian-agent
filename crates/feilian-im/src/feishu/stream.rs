@@ -105,6 +105,7 @@ enum StreamMode {
 #[derive(Debug, Clone)]
 pub struct FeishuStreamConfig {
     pub streaming: bool,
+    pub show_thinking: bool,
     pub show_tool_timeline: bool,
     pub throttle: Duration,
     pub typing_reaction: bool,
@@ -199,6 +200,7 @@ impl FeishuReplyStream {
             &self.anchor.chat_id,
             &self.cfg.thread_id,
             &self.cfg.lang,
+            self.cfg.show_thinking,
         );
         let Ok(card_id) = self.client.cardkit_create(&initial).await else {
             return false;
@@ -221,10 +223,11 @@ impl FeishuReplyStream {
     }
 
     async fn try_open_static_card(&mut self) -> bool {
-        let status = if self.cfg.lang == "zh" {
-            "🤔 正在思考..."
-        } else {
-            "🤔 Thinking..."
+        let status = match (self.cfg.lang.as_str(), self.cfg.show_thinking) {
+            ("zh", true) => "🤔 正在思考...",
+            ("zh", false) => "⏳ 处理中...",
+            (_, true) => "🤔 Thinking...",
+            (_, false) => "⏳ Working...",
         };
         let card = build_static_card(
             status,

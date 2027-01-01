@@ -10,6 +10,8 @@
 
 pub mod anthropic;
 pub mod chat_completions;
+pub mod gemini;
+pub mod media;
 pub mod responses;
 mod retry;
 mod types;
@@ -17,8 +19,12 @@ mod types;
 mod transport;
 
 pub use feilian_config::WireKind;
+pub use gemini::GeminiOptions;
 pub use transport::{ChatCompletionsClient, ModelClient};
-pub use types::{LlmRequest, Message, ProviderEvent, SystemBlock, ToolCall, ToolDefinition};
+pub use types::{
+    LlmRequest, MediaAttachment, MediaKind, Message, ProviderEvent, SystemBlock, ToolCall,
+    ToolDefinition,
+};
 
 use tokio::sync::mpsc;
 
@@ -90,6 +96,7 @@ struct PartialToolCall {
     id: String,
     name: String,
     arguments: String,
+    thought_signature: Option<String>,
 }
 
 impl ToolCallAssembler {
@@ -99,6 +106,17 @@ impl ToolCallAssembler {
         id: Option<&str>,
         name: Option<&str>,
         arguments: Option<&str>,
+    ) {
+        self.push_with_signature(index, id, name, arguments, None);
+    }
+
+    pub fn push_with_signature(
+        &mut self,
+        index: u32,
+        id: Option<&str>,
+        name: Option<&str>,
+        arguments: Option<&str>,
+        thought_signature: Option<&str>,
     ) {
         let slot = index as usize;
         if self.slots.len() <= slot {
@@ -114,6 +132,11 @@ impl ToolCallAssembler {
         if let Some(arguments) = arguments {
             partial.arguments.push_str(arguments);
         }
+        if let Some(sig) = thought_signature
+            && !sig.is_empty()
+        {
+            partial.thought_signature = Some(sig.to_owned());
+        }
     }
 
     pub fn finish(&self) -> Vec<ToolCall> {
@@ -124,6 +147,7 @@ impl ToolCallAssembler {
                 id: slot.id.clone(),
                 name: slot.name.clone(),
                 arguments: slot.arguments.clone(),
+                thought_signature: slot.thought_signature.clone(),
             })
             .collect()
     }

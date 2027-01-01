@@ -452,6 +452,7 @@ fn test_model(base_url: &str, home: &Path) -> ModelConfig {
         home: Some(home.to_path_buf()),
         memory_budgets: feilian_memory::MemoryBudgets::default(),
         hooks: HooksSection::default(),
+        gemini: feilian_config::GeminiSection::default(),
     }
 }
 

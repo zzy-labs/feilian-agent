@@ -50,6 +50,31 @@ lark-cli event schema card.action.trigger --json
 lark-cli im +messages-send --chat-id <oc_xxx> --text "hello from lark-cli"
 ```
 
+## Multimodal Media & Voice STT
+
+Feilian natively downloads and stages inbound Feishu `image`, `audio`, `file`, `media`, and mixed `post` messages (containing text plus multiple `img`/`media` nodes in order) into `<FEILIAN_HOME>/im-staging/` (`0600` on Unix, capped at 20 MB per item). Ensure the `im:resource` scope is enabled and published in the Feishu Developer Console.
+
+- `sticker` messages become `[Sticker]` notes because Feishu's resource API does not serve emoji stickers.
+- `audio`, `file`, and `media` resources are fetched with `type=file` while `image` uses `type=image`.
+- To transcribe Feishu/Telegram voice messages into FTS5-searchable text across all LLM providers (or use Gemini natively), configure `GEMINI_API_KEY` from Google AI Studio and optional `[audio]` settings in `config.toml`:
+
+```bash
+feilian config set-secret GEMINI_API_KEY <AI_STUDIO_KEY>
+```
+
+```toml
+[gemini]
+google_search = true
+url_context = true
+thinking_level = "medium" # minimal | low | medium | high | xhigh
+max_output_tokens = 65536
+
+[audio]
+stt_mode = "auto" # auto | gemini | native | off
+stt_model = "gemini-helium"
+stt_api_key_env = "GEMINI_API_KEY"
+```
+
 ## Card Emoticons & Processing Reactions
 
 - When receiving an authorized message (`om_*`), Feilian attaches Feishu's `Typing` reaction immediately, removes it on completion, and swaps to `CrossMark` if the turn fails.

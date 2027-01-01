@@ -7,7 +7,8 @@
 use serde_json::{Value, json};
 
 use crate::Result;
-use crate::types::{LlmRequest, Message, ProviderEvent};
+use crate::media::{InlineMedia, MediaBudget, fallback_note, load_inline_media};
+use crate::types::{LlmRequest, MediaAttachment, MediaKind, Message, ProviderEvent};
 
 /// Serialize a request for OpenAI's Responses API.
 pub fn request_body(request: &LlmRequest) -> Value {
@@ -17,6 +18,7 @@ pub fn request_body(request: &LlmRequest) -> Value {
         .map(|block| block.text.clone())
         .collect();
     let mut input = Vec::new();
+    let mut budget = MediaBudget::default();
 
     for message in &request.messages {
         match message {
@@ -25,8 +27,20 @@ pub fn request_body(request: &LlmRequest) -> Value {
                     instructions.push(content.clone());
                 }
             }
-            Message::User { content } => {
+            Message::User {
+                content,
+                attachments,
+            } if attachments.is_empty() => {
                 input.push(json!({ "role": "user", "content": content }));
+            }
+            Message::User {
+                content,
+                attachments,
+            } => {
+                input.push(json!({
+                    "role": "user",
+                    "content": user_content_items(content, attachments, &mut budget),
+                }));
             }
             Message::Assistant {
                 content,
@@ -96,6 +110,43 @@ pub fn request_body(request: &LlmRequest) -> Value {
     }
 
     body
+}
+
+fn user_content_items(
+    content: &str,
+    attachments: &[MediaAttachment],
+    budget: &mut MediaBudget,
+) -> Vec<Value> {
+    let mut items = Vec::new();
+    if !content.is_empty() {
+        items.push(json!({ "type": "input_text", "text": content }));
+    }
+    for attachment in attachments {
+        if attachment.kind == MediaKind::Image {
+            match load_inline_media(attachment, budget) {
+                InlineMedia::Bytes {
+                    mime_type,
+                    data_b64,
+                } => items.push(json!({
+                    "type": "input_image",
+                    "image_url": format!("data:{mime_type};base64,{data_b64}"),
+                })),
+                InlineMedia::Unavailable { reason } => items.push(json!({
+                    "type": "input_text",
+                    "text": fallback_note(attachment, Some(&reason)),
+                })),
+            }
+        } else {
+            items.push(json!({
+                "type": "input_text",
+                "text": fallback_note(attachment, None),
+            }));
+        }
+    }
+    if items.is_empty() {
+        items.push(json!({ "type": "input_text", "text": "" }));
+    }
+    items
 }
 
 /// Incremental SSE decoder for OpenAI Responses streams.
@@ -179,6 +230,7 @@ impl ResponsesStreamDecoder {
                         id,
                         name,
                         arguments: None,
+                        thought_signature: None,
                     });
                 }
             }
@@ -194,6 +246,7 @@ impl ResponsesStreamDecoder {
                         id: None,
                         name: None,
                         arguments: Some(delta.to_owned()),
+                        thought_signature: None,
                     });
                 }
             }
@@ -267,6 +320,7 @@ mod tests {
             }],
             messages: vec![Message::User {
                 content: "hi".to_owned(),
+                attachments: Vec::new(),
             }],
             tools: vec![ToolDefinition {
                 name: "read_file".to_owned(),
@@ -307,6 +361,7 @@ mod tests {
                     id,
                     name,
                     arguments,
+                    ..
                 } => assembler.push(index, id.as_deref(), name.as_deref(), arguments.as_deref()),
                 ProviderEvent::Usage {
                     input_tokens,
@@ -329,5 +384,52 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].id, "call_abc");
         assert_eq!(calls[0].arguments, r#"{"path":"a.rs"}"#);
+    }
+
+    #[test]
+    fn encodes_image_items_and_keeps_plain_string_when_empty() {
+        let dir = std::env::temp_dir().join(format!("feilian-resp-media-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let img = dir.join("shot.png");
+        std::fs::write(&img, b"imgbytes").expect("write");
+
+        let plain = request_body(&LlmRequest {
+            model: "gpt-5".to_owned(),
+            messages: vec![Message::User {
+                content: "plain".to_owned(),
+                attachments: Vec::new(),
+            }],
+            ..LlmRequest::default()
+        });
+        assert_eq!(plain["input"][0]["content"], "plain");
+
+        let rich = request_body(&LlmRequest {
+            model: "gpt-5".to_owned(),
+            messages: vec![Message::User {
+                content: "check".to_owned(),
+                attachments: vec![MediaAttachment {
+                    kind: MediaKind::Image,
+                    path: img.display().to_string(),
+                    mime_type: "image/png".to_owned(),
+                    file_name: Some("shot.png".to_owned()),
+                    size_bytes: Some(8),
+                    transcript: None,
+                    duration_ms: None,
+                }],
+            }],
+            ..LlmRequest::default()
+        });
+        let items = rich["input"][0]["content"].as_array().expect("items");
+        assert_eq!(items[0]["type"], "input_text");
+        assert_eq!(items[1]["type"], "input_image");
+        assert!(
+            items[1]["image_url"]
+                .as_str()
+                .expect("url")
+                .starts_with("data:image/png;base64,")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

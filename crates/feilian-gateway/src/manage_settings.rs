@@ -367,8 +367,9 @@ fn parse_wire(raw: &str) -> std::result::Result<WireKind, String> {
         "anthropic_messages" | "anthropic-messages" | "anthropic" => {
             Ok(WireKind::AnthropicMessages)
         }
+        "gemini" | "google_ai_studio" | "gemini_generate_content" => Ok(WireKind::Gemini),
         other => Err(format!(
-            "unknown wire `{other}`; expected chat_completions, responses, or anthropic_messages"
+            "unknown wire `{other}`; expected chat_completions, responses, anthropic_messages, or gemini"
         )),
     }
 }
@@ -391,6 +392,7 @@ pub(crate) fn wire_name(wire: WireKind) -> &'static str {
         WireKind::ChatCompletions => "chat_completions",
         WireKind::Responses => "responses",
         WireKind::AnthropicMessages => "anthropic_messages",
+        WireKind::Gemini => "gemini",
     }
 }
 
@@ -451,6 +453,7 @@ mod tests {
             home: Some(dir.clone()),
             memory_budgets: feilian_memory::MemoryBudgets::default(),
             hooks: HooksSection::default(),
+            gemini: feilian_config::GeminiSection::default(),
         };
         let gateway = Arc::new(Gateway::new(Arc::clone(&store), model, &dir));
         let (listener, _) = Gateway::bind(&socket).await.expect("bind");

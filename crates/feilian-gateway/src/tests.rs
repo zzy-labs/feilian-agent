@@ -26,6 +26,7 @@ fn test_model() -> ModelConfig {
         home: None,
         memory_budgets: feilian_memory::MemoryBudgets::default(),
         hooks: HooksSection::default(),
+        gemini: feilian_config::GeminiSection::default(),
     }
 }
 
@@ -517,6 +518,7 @@ async fn injects_post_crash_issue_prompt_once_on_next_top_level_turn() {
         let mut line = serde_json::to_string(&Request::TurnStart {
             session_id: sid.clone(),
             prompt: prompt.to_owned(),
+            attachments: None,
         })
         .expect("serialize");
         line.push('\n');

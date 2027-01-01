@@ -12,7 +12,9 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use feilian_provider::{LlmRequest, Message, ModelClient, Provider, ProviderEvent, WireKind};
+use feilian_provider::{
+    GeminiOptions, LlmRequest, Message, ModelClient, Provider, ProviderEvent, WireKind,
+};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -50,7 +52,8 @@ impl LlmJudge {
         variant: feilian_prompts::Variant,
     ) -> Self {
         Self {
-            client: ModelClient::new(wire, base_url, api_key),
+            client: ModelClient::new(wire, base_url, api_key)
+                .with_gemini_options(GeminiOptions::minimal_text()),
             model: model.into(),
             timeout: Duration::from_secs(20),
             variant,
@@ -64,6 +67,7 @@ impl LlmJudge {
                 content: feilian_prompts::reviewer(tool, &arguments.to_string(), self.variant)
                     .map(|rendered| rendered.text())
                     .unwrap_or_else(|_| format!("Tool: {tool}\nArguments: {arguments}")),
+                attachments: Vec::new(),
             }],
             temperature: Some(0.0),
             // Reasoning models spend tokens thinking before they answer: with a

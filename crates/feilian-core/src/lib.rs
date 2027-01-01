@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use feilian_provider::{
-    LlmRequest, Message, Provider, ProviderError, ProviderEvent, SystemBlock, ToolCall,
-    ToolCallAssembler,
+    LlmRequest, MediaAttachment, Message, Provider, ProviderError, ProviderEvent, SystemBlock,
+    ToolCall, ToolCallAssembler,
 };
 use feilian_store::{Store, StoreError};
 use feilian_tools::{ReadFileCache, SubagentRunner, ToolError, ToolRegistry};
@@ -333,6 +333,21 @@ impl<P: Provider> Agent<P> {
         &self,
         session_id: &str,
         input: &str,
+        on_event: F,
+    ) -> Result<TurnOutcome>
+    where
+        F: FnMut(TurnEvent<'_>),
+    {
+        self.run_turn_with_attachments(session_id, input, &[], on_event)
+            .await
+    }
+
+    /// Run a turn with staged multimodal attachment metadata persisted on the user message.
+    pub async fn run_turn_with_attachments<F>(
+        &self,
+        session_id: &str,
+        input: &str,
+        attachments: &[MediaAttachment],
         mut on_event: F,
     ) -> Result<TurnOutcome>
     where
@@ -349,6 +364,7 @@ impl<P: Provider> Agent<P> {
         };
         let user_msg = Message::User {
             content: initial_content,
+            attachments: attachments.to_vec(),
         };
         self.persist(session_id, &user_msg)?;
 
@@ -414,6 +430,7 @@ impl<P: Provider> Agent<P> {
                     history.push(assistant);
                     let next_user = Message::User {
                         content: prompt.clone(),
+                        attachments: Vec::new(),
                     };
                     self.persist(session_id, &next_user)?;
                     history.push(next_user);
@@ -445,6 +462,7 @@ impl<P: Provider> Agent<P> {
                     stop_hook_ran = true;
                     let reminder = Message::User {
                         content: system_reminder(&reason),
+                        attachments: Vec::new(),
                     };
                     self.persist(session_id, &reminder)?;
                     history.push(reminder);
@@ -502,6 +520,7 @@ impl<P: Provider> Agent<P> {
         while let Some(prompt) = self.control.pop_redirect() {
             let msg = Message::User {
                 content: prompt.clone(),
+                attachments: Vec::new(),
             };
             self.persist(session_id, &msg)?;
             history.push(msg);
@@ -511,6 +530,7 @@ impl<P: Provider> Agent<P> {
         for prompt in self.control.drain_steers() {
             let msg = Message::User {
                 content: prompt.clone(),
+                attachments: Vec::new(),
             };
             self.persist(session_id, &msg)?;
             history.push(msg);
@@ -659,7 +679,14 @@ fn apply_provider_event<F>(
             id,
             name,
             arguments,
-        } => assembler.push(index, id.as_deref(), name.as_deref(), arguments.as_deref()),
+            thought_signature,
+        } => assembler.push_with_signature(
+            index,
+            id.as_deref(),
+            name.as_deref(),
+            arguments.as_deref(),
+            thought_signature.as_deref(),
+        ),
         ProviderEvent::Usage {
             input_tokens,
             output_tokens,

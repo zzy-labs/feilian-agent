@@ -7,11 +7,15 @@
 use serde_json::json;
 
 use crate::Result;
-use crate::types::{LlmRequest, Message, ProviderEvent};
+use crate::media::{
+    InlineMedia, MediaBudget, audio_input_format, fallback_note, load_inline_media,
+};
+use crate::types::{LlmRequest, MediaAttachment, MediaKind, Message, ProviderEvent};
 
 /// Serialize a request into the wire body.
 pub fn request_body(request: &LlmRequest) -> serde_json::Value {
     let mut messages = Vec::new();
+    let mut budget = MediaBudget::default();
     if !request.system_blocks.is_empty() {
         let joined = request
             .system_blocks
@@ -23,7 +27,12 @@ pub fn request_body(request: &LlmRequest) -> serde_json::Value {
             messages.push(json!({ "role": "system", "content": joined }));
         }
     }
-    messages.extend(request.messages.iter().map(message_to_wire));
+    messages.extend(
+        request
+            .messages
+            .iter()
+            .map(|msg| message_to_wire(msg, &mut budget)),
+    );
 
     let tools = request
         .tools
@@ -61,10 +70,20 @@ pub fn request_body(request: &LlmRequest) -> serde_json::Value {
     body
 }
 
-fn message_to_wire(message: &Message) -> serde_json::Value {
+fn message_to_wire(message: &Message, budget: &mut MediaBudget) -> serde_json::Value {
     match message {
         Message::System { content } => json!({ "role": "system", "content": content }),
-        Message::User { content } => json!({ "role": "user", "content": content }),
+        Message::User {
+            content,
+            attachments,
+        } if attachments.is_empty() => json!({ "role": "user", "content": content }),
+        Message::User {
+            content,
+            attachments,
+        } => json!({
+            "role": "user",
+            "content": user_content_parts(content, attachments, budget),
+        }),
         Message::Assistant {
             content,
             tool_calls,
@@ -88,6 +107,71 @@ fn message_to_wire(message: &Message) -> serde_json::Value {
             tool_call_id,
             content,
         } => json!({ "role": "tool", "tool_call_id": tool_call_id, "content": content }),
+    }
+}
+
+fn user_content_parts(
+    content: &str,
+    attachments: &[MediaAttachment],
+    budget: &mut MediaBudget,
+) -> Vec<serde_json::Value> {
+    let mut parts = Vec::new();
+    if !content.is_empty() {
+        parts.push(json!({ "type": "text", "text": content }));
+    }
+    for attachment in attachments {
+        match attachment.kind {
+            MediaKind::Image => {
+                match load_inline_media(attachment, budget) {
+                    InlineMedia::Bytes {
+                        mime_type,
+                        data_b64,
+                    } => parts.push(json!({
+                        "type": "image_url",
+                        "image_url": { "url": format!("data:{mime_type};base64,{data_b64}") },
+                    })),
+                    InlineMedia::Unavailable { reason } => {
+                        parts.push(json!({ "type": "text", "text": fallback_note(attachment, Some(&reason)) }));
+                    }
+                }
+            }
+            MediaKind::Audio => push_audio_part(&mut parts, attachment, budget),
+            MediaKind::File | MediaKind::Video => {
+                parts.push(json!({ "type": "text", "text": fallback_note(attachment, None) }));
+            }
+        }
+    }
+    if parts.is_empty() {
+        parts.push(json!({ "type": "text", "text": "" }));
+    }
+    parts
+}
+
+fn push_audio_part(
+    parts: &mut Vec<serde_json::Value>,
+    attachment: &MediaAttachment,
+    budget: &mut MediaBudget,
+) {
+    if attachment
+        .transcript
+        .as_deref()
+        .is_some_and(|t| !t.trim().is_empty())
+    {
+        parts.push(json!({ "type": "text", "text": fallback_note(attachment, None) }));
+        return;
+    }
+    let Some(format) = audio_input_format(&attachment.mime_type, &attachment.path) else {
+        parts.push(json!({ "type": "text", "text": fallback_note(attachment, None) }));
+        return;
+    };
+    match load_inline_media(attachment, budget) {
+        InlineMedia::Bytes { data_b64, .. } => parts.push(json!({
+            "type": "input_audio",
+            "input_audio": { "data": data_b64, "format": format },
+        })),
+        InlineMedia::Unavailable { reason } => {
+            parts.push(json!({ "type": "text", "text": fallback_note(attachment, Some(&reason)) }));
+        }
     }
 }
 
@@ -198,6 +282,7 @@ impl ChatStreamDecoder {
                     id: id.map(ToOwned::to_owned),
                     name: name.map(ToOwned::to_owned),
                     arguments: arguments.map(ToOwned::to_owned),
+                    thought_signature: None,
                 });
             }
         }
@@ -233,6 +318,7 @@ mod tests {
                 },
                 Message::User {
                     content: "list files".to_owned(),
+                    attachments: Vec::new(),
                 },
             ],
             tools: vec![ToolDefinition {
@@ -317,6 +403,7 @@ data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arg
                 id,
                 name,
                 arguments,
+                ..
             } = event
             {
                 assembler.push(index, id.as_deref(), name.as_deref(), arguments.as_deref());
@@ -366,6 +453,7 @@ data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arg
                 },
                 Message::User {
                     content: "next".to_owned(),
+                    attachments: Vec::new(),
                 },
             ],
             ..LlmRequest::default()
@@ -374,5 +462,59 @@ data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arg
         assert_eq!(body["messages"][0]["content"], "STATIC-SYSTEM");
         assert_eq!(body["messages"][1]["content"], "COMPACTION-SUMMARY");
         assert_eq!(body["messages"][2]["content"], "next");
+    }
+
+    #[test]
+    fn encodes_image_attachments_and_degrades_missing_files() {
+        let dir = std::env::temp_dir().join(format!("feilian-cc-media-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let img = dir.join("sample.png");
+        std::fs::write(&img, b"pngdata").expect("write");
+
+        let req = LlmRequest {
+            model: "gpt-4o-mini".to_owned(),
+            messages: vec![Message::User {
+                content: "Look".to_owned(),
+                attachments: vec![
+                    MediaAttachment {
+                        kind: MediaKind::Image,
+                        path: img.display().to_string(),
+                        mime_type: "image/png".to_owned(),
+                        file_name: Some("sample.png".to_owned()),
+                        size_bytes: Some(7),
+                        transcript: None,
+                        duration_ms: None,
+                    },
+                    MediaAttachment {
+                        kind: MediaKind::Image,
+                        path: dir.join("missing.png").display().to_string(),
+                        mime_type: "image/png".to_owned(),
+                        file_name: Some("missing.png".to_owned()),
+                        size_bytes: None,
+                        transcript: None,
+                        duration_ms: None,
+                    },
+                ],
+            }],
+            ..LlmRequest::default()
+        };
+        let body = request_body(&req);
+        let content = body["messages"][0]["content"].as_array().expect("parts");
+        assert_eq!(content[0]["text"], "Look");
+        assert!(
+            content[1]["image_url"]["url"]
+                .as_str()
+                .expect("url")
+                .starts_with("data:image/png;base64,")
+        );
+        assert!(
+            content[2]["text"]
+                .as_str()
+                .expect("note")
+                .contains("missing.png")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
