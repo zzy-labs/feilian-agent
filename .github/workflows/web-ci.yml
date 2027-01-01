@@ -23,7 +23,7 @@ jobs:
           # releases refuse to read it with `--frozen-lockfile`.
           version: 10
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           # Matches the Node that produced the committed bundle. A different major
           # can minify differently, and the staleness check would then fail on every
