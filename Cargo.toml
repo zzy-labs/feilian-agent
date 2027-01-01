@@ -77,7 +77,7 @@ futures-util = "0.3"
 # The Linux egress relay is a user-space TCP stack (ported from codex's
 # linux-sandbox). Pinned like the reference so the port stays mechanical.
 smoltcp = { version = "=0.14.0", default-features = false, features = ["std", "phy-tuntap_interface", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp"] }
-etherparse = { version = "=0.21.1", default-features = false }
+etherparse = { version = "=0.21.2", default-features = false }
 hickory-proto = "=0.26.4"
 rustix = { version = "1", features = ["fs", "process", "thread"] }
 rand = "0.9"
