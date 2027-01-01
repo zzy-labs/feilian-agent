@@ -7,7 +7,7 @@ rustfmt,clippy,deny}.toml`, and workspace lints), mapped onto this repository.
 
 | File | Purpose | Relation to codex |
 |---|---|---|
-| `rust-toolchain.toml` | Pins 1.99.1 + clippy/rustfmt/rust-src | Same |
+| `rust-toolchain.toml` | Pins 1.100.1 + clippy/rustfmt/rust-src | Same |
 | `rustfmt.toml` | edition 2024 | **Deviation**: no nightly-only `imports_granularity` |
 | `clippy.toml` | unwrap/expect exempt in tests, no lock across await, large-error threshold 256 | Same (ratatui/sqlx entries dropped, rusqlite entries added) |
 | `Cargo.toml` `[workspace.lints]` | deny `unwrap_used`/`expect_used` + a batch of `manual_*` | Same |
@@ -18,9 +18,9 @@ rustfmt,clippy,deny}.toml`, and workspace lints), mapped onto this repository.
 
 ## Why these choices
 
-**Pinned toolchain.** codex pins `1.99.1` on purpose — edition 2024 plus a deep dependency graph is
-sensitive to compiler version. Everyone and CI on the same compiler removes a whole class of
-"works on my machine" failures.
+**Pinned toolchain.** codex pins its compiler version on purpose — we pin `1.100.1` because
+edition 2024 plus a deep dependency graph is sensitive to compiler version. Everyone and CI on the
+same compiler removes a whole class of "works on my machine" failures.
 
 **Deny `unwrap_used` / `expect_used`.** This is a daemon: a panic means a lost session. Let errors
 propagate with `?` to a boundary that handles them. Tests are exempt via
@@ -75,7 +75,7 @@ to its SSH host alias.
 
 - Repo lives at `~/code/feilian-agent`; push it with
   `rsync -az --delete --exclude target/ --exclude .git/ --exclude internal/ ./ "$FEILIAN_LINUX_HOST:~/code/feilian-agent/"`.
-- Toolchain: rustup, minimal profile, 1.99.1 (matches `rust-toolchain.toml`).
+- Toolchain: rustup, minimal profile, 1.100.1 (matches `rust-toolchain.toml`).
 - **Network is high latency with packet loss** (RTT ~250 ms to 1.1.1.1, ~4.4 MB/s
   bulk). Direct `cargo fetch` is painfully slow; prefix builds with the LAN proxy:
   `export https_proxy=http://<proxy>:<port> http_proxy=http://<proxy>:<port>` (crates.io is not always

@@ -63,7 +63,7 @@ web/                   # Vite + React + TypeScript frontend source & built dist/
 
 ### Prerequisites
 
-- **Rust** `1.99.1` (pinned in [rust-toolchain.toml](rust-toolchain.toml))
+- **Rust** `1.100.1` (pinned in [rust-toolchain.toml](rust-toolchain.toml))
 - **Node 24 + pnpm 10+** (only needed when rebuilding `web/`) & [`just`](https://github.com/casey/just)
 - **Linux only**: `bubblewrap` (`bwrap`) with unprivileged user namespaces enabled
 

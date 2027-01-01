@@ -63,7 +63,7 @@ web/                   # Vite + React + TypeScript 前端源码与构建产物 d
 
 ### 环境依赖
 
-- **Rust** `1.99.1`（见 [rust-toolchain.toml](rust-toolchain.toml)）
+- **Rust** `1.100.1`（见 [rust-toolchain.toml](rust-toolchain.toml)）
 - **Node 24 + pnpm 10+**（仅修改前端重新打包时需要）与 [`just`](https://github.com/casey/just)
 - **仅 Linux 需要**：安装 `bubblewrap`（`bwrap`）并启用非特权用户命名空间
 
